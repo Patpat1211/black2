@@ -46,7 +46,7 @@ struct CoopLobbyView: View {
                 localIps = appState.bridge.localIPv4Addresses()
             }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Đóng") { dismiss() }
                 }
             }

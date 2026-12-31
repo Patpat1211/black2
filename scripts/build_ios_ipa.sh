@@ -16,7 +16,7 @@ cmake -S "${ROOT_DIR}/core" -B "${BUILD_CORE_DIR}" \
   -G Ninja \
   -DCMAKE_SYSTEM_NAME=iOS \
   -DCMAKE_OSX_ARCHITECTURES=arm64 \
-  -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
   -DCMAKE_BUILD_TYPE=Release \
   -DLEGEND_CORE_ONLY=OFF
 
@@ -47,6 +47,7 @@ xcodebuild \
   -scheme PokemonLegendBlack2 \
   -configuration Release \
   -sdk iphoneos \
+  -destination "generic/platform=iOS" \
   -arch arm64 \
   -derivedDataPath "${BUILD_XCODE_DIR}" \
   CODE_SIGNING_ALLOWED=NO \

@@ -2,7 +2,7 @@ name: PokemonLegendBlack2
 options:
   bundleIdPrefix: dev.legendblack2
   deploymentTarget:
-    iOS: "15.0"
+    iOS: "16.0"
   xcodeVersion: "16.0"
 
 settings:
@@ -10,7 +10,7 @@ settings:
     SWIFT_VERSION: "5.9"
     CLANG_CXX_LANGUAGE_STANDARD: "c++17"
     ENABLE_BITCODE: NO
-    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     SWIFT_OBJC_BRIDGING_HEADER: "Sources/Bridge/LegendCoreBridge.h"
     HEADER_SEARCH_PATHS:
