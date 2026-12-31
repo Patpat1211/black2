@@ -1,0 +1,22 @@
+# Large binaries & user ROMs/saves (never commit to GitHub)
+*.nds
+*.apk
+*.ipa
+*.sav
+*.bak
+*.dss
+*.mln
+*.xdelta
+
+# Build outputs
+build/
+build-ios/
+dist/
+ios/*.xcodeproj/
+ios/*.xcworkspace/
+
+# Python / OS artifacts
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

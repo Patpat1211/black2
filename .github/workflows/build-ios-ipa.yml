@@ -1,0 +1,55 @@
+name: Build Pokemon Legend Black 2 iOS (.ipa)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode 16
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Install build dependencies (cmake, ninja, xcodegen)
+        run: brew install cmake ninja xcodegen
+
+      - name: Run Python Co-op protocol & ShadowWorld tests
+        run: python3 tests/test_rom_and_coop.py --skip-rom-files
+
+      - name: Build melonDS iOS core and package PokemonLegendBlack2-iOS.ipa
+        run: |
+          chmod +x scripts/build_ios_ipa.sh
+          ./scripts/build_ios_ipa.sh
+
+      - name: Upload PokemonLegendBlack2-iOS.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PokemonLegendBlack2-iOS-ipa
+          path: dist/PokemonLegendBlack2-iOS.ipa
+          if-no-files-found: error
+
+      - name: Publish latest-ipa GitHub Release
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create latest-ipa dist/PokemonLegendBlack2-iOS.ipa \
+            --clobber \
+            --title "Pokemon Legend Black 2 iOS (.ipa)" \
+            --notes "Unsigned arm64 iOS IPA (melonDS 1.0 No-JIT + LBC1 Real-Time Co-op iOS <-> Android). Install via Sideloadly / AltStore / SideStore / TrollStore." \
+          || gh release upload latest-ipa dist/PokemonLegendBlack2-iOS.ipa --clobber
