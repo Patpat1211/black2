@@ -27,7 +27,7 @@ rm -f "${BUILD_CORE_DIR}/liblegend_merged.a"
 STATIC_LIBS=()
 while IFS= read -r lib; do
   STATIC_LIBS+=("${lib}")
-done < <(find "${BUILD_CORE_DIR}" -name "*.a" ! -name "liblegend_merged.a" | sort)
+done < <(find "${BUILD_CORE_DIR}" -name "*.a" ! -path "*/CMakeFiles/*" ! -name "liblegend_merged.a" | sort)
 
 if [[ ${#STATIC_LIBS[@]} -eq 0 ]]; then
   echo "ERROR: No static libraries built in ${BUILD_CORE_DIR}" >&2
@@ -48,7 +48,6 @@ xcodebuild \
   -configuration Release \
   -sdk iphoneos \
   -destination "generic/platform=iOS" \
-  -arch arm64 \
   -derivedDataPath "${BUILD_XCODE_DIR}" \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
