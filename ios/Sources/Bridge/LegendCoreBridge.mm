@@ -147,8 +147,13 @@ static NSString *PlatformNameFromKind(legend::PlatformKind kind) {
     _bridge->Coop().SetLocalTrainerName(name.UTF8String);
 }
 
-- (BOOL)startHostOnPort:(uint16_t)udpPort roomCode:(NSString *)roomCode enableLevelSync:(BOOL)levelSync enableWildSync:(BOOL)wildSync {
-    return _bridge->Coop().StartHost(udpPort, roomCode.UTF8String, levelSync, wildSync);
+- (void)setLocalCharacterGender:(uint8_t)gender avatarGraphicId:(uint16_t)avatarGraphicId trainerAvatarClass:(uint8_t)avatarClass {
+    _bridge->Coop().SetLocalCharacterProfile(gender, avatarGraphicId, avatarClass);
+}
+
+- (BOOL)startHostOnPort:(uint16_t)udpPort roomCode:(NSString *)roomCode enableLevelSync:(BOOL)levelSync enableWildSync:(BOOL)wildSync difficultyTier:(uint8_t)difficultyTier {
+    auto tier = static_cast<legend::CoopDifficultyTier>(difficultyTier <= 2 ? difficultyTier : 1);
+    return _bridge->Coop().StartHost(udpPort, roomCode.UTF8String, levelSync, wildSync, tier);
 }
 
 - (NSArray<LegendDiscoveredRoomObjC *> *)discoverLanRoomsOnPort:(uint16_t)udpPort timeoutMs:(uint32_t)timeoutMs {
@@ -165,6 +170,10 @@ static NSString *PlatformNameFromKind(legend::PlatformKind kind) {
         item.badgeCount = r.badgeCount;
         item.hostLevelCap = r.hostLevelCap;
         item.levelSyncEnabled = r.levelSyncEnabled;
+        item.difficultyTier = static_cast<uint8_t>(r.difficultyTier);
+        item.hostInBattle = r.hostInBattle;
+        item.hostTrainerGender = r.hostTrainerGender;
+        item.hostAvatarGraphicId = r.hostAvatarGraphicId;
         item.playerCount = r.playerCount;
         item.maxPlayers = r.maxPlayers;
         item.rttMs = r.rttMs;
@@ -175,7 +184,7 @@ static NSString *PlatformNameFromKind(legend::PlatformKind kind) {
 
 - (BOOL)joinRoomAtIp:(NSString *)ip port:(uint16_t)port guestBadgeMask:(uint8_t)badgeMask guestConfig0:(uint16_t)config0 {
     legend::PeerEndpoint ep{ip.UTF8String, port};
-    return _bridge->Coop().JoinRoom(ep, _localEventWorkBuffer.data(), badgeMask, config0);
+    return _bridge->Coop().JoinRoom(ep, _localEventWorkBuffer.data(), badgeMask, config0, false);
 }
 
 - (void)leaveRoom {
@@ -200,14 +209,23 @@ static NSString *PlatformNameFromKind(legend::PlatformKind kind) {
     hud.connected = s.connected;
     hud.isHost = s.isHost;
     hud.inCoopBattle = s.inCoopBattle;
+    hud.standbyHostInBattle = s.standbyHostInBattle;
+    hud.aiFailoverActive = s.aiFailoverActive;
     hud.guestAheadShieldActive = s.guestAheadShieldActive;
     hud.battleLevelSyncActive = s.battleLevelSyncActive;
     hud.saveStateLocked = s.saveStateLocked;
+    hud.difficultyTier = static_cast<uint8_t>(s.difficultyTier);
+    hud.maxPartyPerPlayer = s.maxPartyPerPlayer;
+    hud.partnerPartyCount = s.partnerPartyCount;
     hud.rttMs = s.rttMs;
     hud.localMapId = s.localMapId;
     hud.partnerMapId = s.partnerMapId;
     hud.partnerX = s.partnerX;
     hud.partnerY = s.partnerY;
+    hud.localTrainerGender = s.localTrainerGender;
+    hud.localAvatarGraphicId = s.localAvatarGraphicId;
+    hud.partnerTrainerGender = s.partnerTrainerGender;
+    hud.partnerAvatarGraphicId = s.partnerAvatarGraphicId;
     hud.personalLevelCap = s.personalLevelCap;
     hud.hostLevelCap = s.hostLevelCap;
     hud.effectiveBattleCap = s.effectiveBattleCap;

@@ -124,16 +124,13 @@ void ShadowWorldManager::BeginGuestSession(
     personalCap_ = EvaluateLevelCap(guestConfig0, guestBadgeMask, personalBaselineEventWork_.data());
     hostCap_ = EvaluateLevelCap(hostConfig0, hostBadgeMask, activeRamEventWork_.data());
 
-    // Determine whether Guest is ahead of Host (either more badges or higher cap milestone)
     guestAheadOfHost_ =
         (personalCap_.badgeCount > hostCap_.badgeCount) ||
         (personalCap_.levelCap > hostCap_.levelCap) ||
         (personalCap_.hallOfFameCleared && !hostCap_.hallOfFameCleared) ||
         (personalCap_.kyuremCleared && !hostCap_.kyuremCleared);
 
-    // Level Cap Isolation Guard:
-    // Prevent a behind Guest from getting premature Lv.79 (0x0375) or Lv.100 (0x0960) unlock
-    // merely by standing in an end-game Host's world!
+    // Prevent behind Guest from prematurely unlocking Lv.79 (0x0375) or Lv.100 (0x0960)
     if (!personalCap_.kyuremCleared) {
         SetEventFlag(activeRamEventWork_.data(), RomConstants::kFlagKyuremCleared, false);
     }
@@ -150,7 +147,6 @@ void ShadowWorldManager::ApplySessionDelta(const EventDelta& delta) {
     switch (delta.kind) {
         case EventDeltaKind::FlagSet:
         case EventDeltaKind::TrainerDefeat:
-            // Do not allow premature Lv.79/100 unlock in active RAM if Guest lacks prerequisites
             if (delta.id == RomConstants::kFlagKyuremCleared && personalCap_.badgeCount < 8) {
                 sessionDeltas_.push_back(delta);
                 return;
@@ -178,14 +174,12 @@ GuestMergeStats ShadowWorldManager::CommitToPersonalSave(uint8_t* outGuestPerson
         return stats;
     }
 
-    // Start from the immutable PersonalBaseline so an Ahead Player NEVER loses quest flags!
     std::memcpy(outGuestPersonalEventWork, personalBaselineEventWork_.data(), RomConstants::kEventWorkSize);
 
     if (!guestSessionActive_) {
         return stats;
     }
 
-    // Count ahead flags that Host didn't have, which our baseline protected from regression
     for (uint16_t fid = 0; fid < RomConstants::kEventFlagsMaxCount; ++fid) {
         const bool hadBefore = GetEventFlag(personalBaselineEventWork_.data(), fid);
         const bool inHostRam = GetEventFlag(activeRamEventWork_.data(), fid);
@@ -194,13 +188,11 @@ GuestMergeStats ShadowWorldManager::CommitToPersonalSave(uint8_t* outGuestPerson
         }
     }
 
-    // Monotonically merge only deltas genuinely earned during the co-op session
     for (const auto& delta : sessionDeltas_) {
         if (delta.kind == EventDeltaKind::FlagSet || delta.kind == EventDeltaKind::TrainerDefeat) {
             if (delta.id >= RomConstants::kEventFlagsMaxCount) {
                 continue;
             }
-            // Prerequisite guard for Level Cap milestone flags
             if (delta.id == RomConstants::kFlagKyuremCleared && personalCap_.badgeCount < 8) {
                 ++stats.blockedPrematureCapFlags;
                 continue;
@@ -216,14 +208,12 @@ GuestMergeStats ShadowWorldManager::CommitToPersonalSave(uint8_t* outGuestPerson
                 ++stats.appliedSafeNewFlags;
             }
         } else if (delta.kind == EventDeltaKind::FlagClear) {
-            // Never regress a flag that the player already completed in their own save!
             if (GetEventFlag(personalBaselineEventWork_.data(), delta.id)) {
                 ++stats.preservedAheadFlags;
             }
         } else if (delta.kind == EventDeltaKind::WorkVarSet) {
             const uint16_t baselineVal = GetWorkVar(personalBaselineEventWork_.data(), delta.id);
             if (delta.value < baselineVal) {
-                // Protect ahead story work variable from regressing to behind Host's stage
                 ++stats.preservedAheadWorkVars;
             } else if (delta.value > baselineVal && !guestAheadOfHost_) {
                 SetWorkVar(outGuestPersonalEventWork, delta.id, delta.value);
@@ -249,7 +239,6 @@ uint8_t ShadowWorldManager::EffectiveExpLevelCap() const {
     if (personalCap_.levelCapOptionOff) {
         return RomConstants::kLevelCapHallOfFame;
     }
-    // Always respect the player's own story milestone so behind guests can't bypass lvcap
     return personalCap_.levelCap;
 }
 
@@ -260,7 +249,6 @@ uint8_t ShadowWorldManager::EffectiveBattleSyncCap() const {
     if (hostCap_.levelCapOptionOff) {
         return 0;
     }
-    // Down-scale over-leveled Ahead Guest during Host's Gyms/Bosses/Routes
     if (personalCap_.levelCap > hostCap_.levelCap) {
         return hostCap_.levelCap;
     }
@@ -302,6 +290,141 @@ std::vector<BattlePokemonSnapshot> ShadowWorldManager::ScalePartyForCoopBattle(
         mon.spd = scaleStat(mon.spd, 5);
     }
     return scaled;
+}
+
+std::vector<BattlePokemonSnapshot> ShadowWorldManager::SelectCoopParty3(
+    const std::vector<BattlePokemonSnapshot>& fullParty,
+    const std::vector<uint8_t>& preferredSlotIndices
+) {
+    std::vector<BattlePokemonSnapshot> chosen;
+    chosen.reserve(RomConstants::kMaxCoopPartyPerPlayer);
+    std::array<bool, 6> used{};
+
+    auto isEligible = [](const BattlePokemonSnapshot& m) {
+        return !m.isEgg && m.currentHp > 0 && m.maxHp > 0;
+    };
+
+    // 1. Honor player's explicitly chosen slots (up to 3)
+    for (uint8_t idx : preferredSlotIndices) {
+        if (chosen.size() >= RomConstants::kMaxCoopPartyPerPlayer) {
+            break;
+        }
+        if (idx < fullParty.size() && idx < used.size() && !used[idx] && isEligible(fullParty[idx])) {
+            chosen.push_back(fullParty[idx]);
+            used[idx] = true;
+        }
+    }
+
+    // 2. Fill remaining slots (up to 3) in party order if fewer than 3 explicit slots were passed
+    for (size_t i = 0; i < fullParty.size() && chosen.size() < RomConstants::kMaxCoopPartyPerPlayer; ++i) {
+        if (i < used.size() && !used[i] && isEligible(fullParty[i])) {
+            chosen.push_back(fullParty[i]);
+            used[i] = true;
+        }
+    }
+
+    return chosen;
+}
+
+CoopMultiBattleRoster ShadowWorldManager::BuildCoopMultiBattleRoster(
+    const std::vector<BattlePokemonSnapshot>& hostFullParty,
+    const std::vector<uint8_t>& hostSelectedSlots,
+    const std::vector<BattlePokemonSnapshot>& guestFullParty,
+    const std::vector<uint8_t>& guestSelectedSlots,
+    uint8_t hostBattleSyncCap
+) {
+    CoopMultiBattleRoster roster{};
+    roster.hostActive3 = SelectCoopParty3(hostFullParty, hostSelectedSlots);
+    auto guestRaw3 = SelectCoopParty3(guestFullParty, guestSelectedSlots);
+
+    if (hostBattleSyncCap > 0 && hostBattleSyncCap < 100) {
+        for (const auto& m : guestRaw3) {
+            if (m.level > hostBattleSyncCap) {
+                roster.levelSyncApplied = true;
+                break;
+            }
+        }
+        roster.guestActive3 = ScalePartyForCoopBattle(guestRaw3, hostBattleSyncCap);
+    } else {
+        roster.guestActive3 = std::move(guestRaw3);
+    }
+
+    roster.combinedCount = static_cast<uint8_t>(roster.hostActive3.size() + roster.guestActive3.size());
+    return roster;
+}
+
+CoopEnemyScalingResult ShadowWorldManager::ScaleEnemyRosterForCoop2P(
+    const std::vector<EnemyTrainerMonSpec>& baseEnemyParty,
+    uint8_t battleKind,
+    uint8_t hostLevelCap,
+    CoopDifficultyTier difficultyTier
+) {
+    CoopEnemyScalingResult out{};
+    out.scaledParty = baseEnemyParty;
+    if (baseEnemyParty.empty()) {
+        return out;
+    }
+
+    const uint8_t safeCap = std::clamp<uint8_t>(hostLevelCap == 0 ? 100 : hostLevelCap, 5, 100);
+
+    if (difficultyTier == CoopDifficultyTier::StandardRom) {
+        out.promotedToDoubleMulti = (baseEnemyParty.size() >= 2);
+        out.aiFlags = out.promotedToDoubleMulti ? RomConstants::kGen5ExpertDoubleAiFlags : 0x07;
+        return out;
+    }
+
+    // 2P Co-op always runs Trainer/Gym/Boss fights as 2v2 Double/Multi with Expert Double AI (0x87)
+    out.promotedToDoubleMulti = true;
+    out.aiFlags = RomConstants::kGen5ExpertDoubleAiFlags;
+
+    const bool isBossOrGym = (battleKind == 2 || battleKind == 3);
+    const bool isHardLegend = (difficultyTier == CoopDifficultyTier::HardLegendCoop2P);
+
+    // Anti-2v1 focus-fire protection: reinforce small Route Trainers (< 4 mons) up to 4 mons (never exceeding 6)
+    if (battleKind == 1 && out.scaledParty.size() < 4) {
+        const size_t targetCount = std::min<size_t>(6, std::max<size_t>(4, out.scaledParty.size() + 1));
+        size_t templateIdx = 0;
+        while (out.scaledParty.size() < targetCount) {
+            EnemyTrainerMonSpec extra = baseEnemyParty[templateIdx % baseEnemyParty.size()];
+            extra.isAce = false;
+            out.scaledParty.push_back(extra);
+            ++out.addedReinforcementCount;
+            ++templateIdx;
+        }
+    }
+
+    // Level, IV, and Boss HP scaling bounded safely relative to HostLevelCap
+    for (auto& mon : out.scaledParty) {
+        uint8_t levelBoost = 0;
+        uint8_t maxAllowedLevel = safeCap;
+        uint8_t minIvs = 25;
+
+        if (isBossOrGym) {
+            if (isHardLegend) {
+                levelBoost = mon.isAce ? 2 : 3;
+                maxAllowedLevel = static_cast<uint8_t>(std::min<int>(100, safeCap + 2));
+                minIvs = 31;
+                mon.hpPercentBoost = 115; // +15% Boss HP shield vs 2 coordinated players
+            } else {
+                levelBoost = mon.isAce ? 1 : 2;
+                maxAllowedLevel = static_cast<uint8_t>(std::min<int>(100, safeCap + 1));
+                minIvs = mon.isAce ? 31 : 28;
+                mon.hpPercentBoost = 100;
+            }
+        } else {
+            // Regular Route Trainer
+            levelBoost = isHardLegend ? 2 : 1;
+            maxAllowedLevel = static_cast<uint8_t>(std::min<int>(100, safeCap + 1));
+            minIvs = isHardLegend ? 30 : 25;
+            mon.hpPercentBoost = 100;
+        }
+
+        const uint8_t boosted = static_cast<uint8_t>(std::min<int>(100, static_cast<int>(mon.level) + levelBoost));
+        mon.level = std::min<uint8_t>(boosted, std::max<uint8_t>(mon.level, maxAllowedLevel));
+        mon.ivs = std::max<uint8_t>(mon.ivs, minIvs);
+    }
+
+    return out;
 }
 
 void ShadowWorldManager::SavePreBattleParty(const std::vector<BattlePokemonSnapshot>& originalParty) {

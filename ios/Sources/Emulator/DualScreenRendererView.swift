@@ -24,6 +24,8 @@ final class DualScreenHostView: UIView {
     private let topImageView = UIImageView()
     private let bottomImageView = UIImageView()
     private let audioSpeaker = CoreAudioSpeaker()
+    private let emuQueue = DispatchQueue(label: "com.patpat.legendblack2.emu", qos: .userInteractive)
+    private let frameSemaphore = DispatchSemaphore(value: 1)
     private var displayLink: CADisplayLink?
     private var frameCounter: Int = 0
     private let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -81,13 +83,26 @@ final class DualScreenHostView: UIView {
 
     @objc private func handleFrame() {
         guard bridge.isRunning() else { return }
-        bridge.runFrame()
-        topImageView.image = makeImage(from: bridge.topScreenPixels())
-        bottomImageView.image = makeImage(from: bridge.bottomScreenPixels())
+        // Drop display tick if previous frame is still emulating so main thread & touch UI never stall
+        guard frameSemaphore.wait(timeout: .now()) == .success else { return }
 
-        frameCounter += 1
-        if frameCounter % 15 == 0 {
-            onFrameTick()
+        emuQueue.async { [weak self] in
+            guard let self = self else { return }
+            defer { self.frameSemaphore.signal() }
+            guard self.bridge.isRunning() else { return }
+
+            self.bridge.runFrame()
+            let topImg = self.makeImage(from: self.bridge.topScreenPixels())
+            let botImg = self.makeImage(from: self.bridge.bottomScreenPixels())
+
+            DispatchQueue.main.async {
+                self.topImageView.image = topImg
+                self.bottomImageView.image = botImg
+                self.frameCounter += 1
+                if self.frameCounter % 15 == 0 {
+                    self.onFrameTick()
+                }
+            }
         }
     }
 

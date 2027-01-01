@@ -22,6 +22,10 @@ struct DiscoveredRoom {
     uint8_t badgeCount = 0;
     uint8_t hostLevelCap = 13;
     bool levelSyncEnabled = true;
+    CoopDifficultyTier difficultyTier = CoopDifficultyTier::BalancedCoop2P;
+    bool hostInBattle = false;
+    uint8_t hostTrainerGender = 0;
+    uint16_t hostAvatarGraphicId = RomConstants::kDefaultMaleOverworldGraphicId;
     uint8_t playerCount = 1;
     uint8_t maxPlayers = 2;
     uint32_t rttMs = 0;

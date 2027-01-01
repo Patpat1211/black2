@@ -39,6 +39,12 @@ jobs:
       - name: Run Python Co-op protocol & ShadowWorld tests
         run: python3 tests/test_rom_and_coop.py --skip-rom-files
 
+      - name: Build & run C++ 2P Co-op & Avatar Sync headless unit tests (macOS host)
+        run: |
+          cmake -S core -B build-host-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DLEGEND_CORE_ONLY=ON -DLEGEND_BUILD_TESTS=ON
+          cmake --build build-host-tests --parallel
+          ./build-host-tests/headless_boot_and_coop_test
+
       - name: Build melonDS iOS core and package PokemonLegendBlack2-iOS.ipa
         run: |
           chmod +x scripts/build_ios_ipa.sh

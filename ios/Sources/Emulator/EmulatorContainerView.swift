@@ -105,10 +105,17 @@ struct EmulatorContainerView: View {
             } label: {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(appState.hudStatus.connected ? Color.green : (appState.hudStatus.isHost ? Color.orange : Color.gray))
+                        .fill(appState.hudStatus.aiFailoverActive ? Color.yellow : (appState.hudStatus.connected ? Color.green : (appState.hudStatus.isHost ? Color.orange : Color.gray)))
                         .frame(width: 8, height: 8)
-                    if appState.hudStatus.connected {
-                        Text("\(appState.hudStatus.partnerName) [\(appState.hudStatus.partnerPlatformName)] · \(appState.hudStatus.rttMs)ms")
+                    if appState.hudStatus.aiFailoverActive {
+                        Text("AI Partner (3+3) · Chờ kết nối lại")
+                            .font(.caption2.bold())
+                    } else if appState.hudStatus.connected && appState.hudStatus.standbyHostInBattle {
+                        Text("Đang chờ Host xong trận...")
+                            .font(.caption2.bold())
+                    } else if appState.hudStatus.connected {
+                        let partnerChar = appState.hudStatus.partnerTrainerGender == 1 ? "Rosa" : "Nate"
+                        Text("\(appState.hudStatus.partnerName) (\(partnerChar)) [\(appState.hudStatus.partnerPlatformName)] · \(appState.hudStatus.rttMs)ms")
                             .font(.caption2.bold())
                     } else if appState.hudStatus.isHost {
                         Text("Host \(appState.hudStatus.roomCode) · Đang chờ...")

@@ -4,6 +4,7 @@ import UIKit
 @main
 struct PokemonLegendBlack2App: App {
     @StateObject private var appState = LegendAppState()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -15,6 +16,11 @@ struct PokemonLegendBlack2App: App {
             .onOpenURL { url in
                 appState.handleIncomingFile(url: url)
             }
+            .onChange(of: scenePhase) { newPhase in
+                if newPhase == .inactive || newPhase == .background {
+                    _ = appState.bridge.flushBatterySave()
+                }
+            }
         }
     }
 }
@@ -25,8 +31,10 @@ final class LegendAppState: ObservableObject {
     @Published var romURL: URL?
     @Published var romInfo: LegendRomInfoObjC?
     @Published var isPlaying: Bool = false
+    @Published var isLoadingRom: Bool = false
     @Published var trainerName: String = UIDevice.current.name
-    @Published var applyInMemoryCoopHook: Bool = true
+    @Published var selectedCharacterGender: UInt8 = 0 // 0 = Nate (Nam), 1 = Rosa (Nữ) — auto-synced from MyStatus RAM
+    @Published var applyInMemoryCoopHook: Bool = false // OFF by default for 100% pure unmodified ROM boot
     @Published var fastForwardMultiplier: Int = 1
     @Published var statusBanner: String = "Chưa chọn file ROM (.nds)"
     @Published var hudStatus: LegendCoopHudObjC = LegendCoopHudObjC()
@@ -67,7 +75,7 @@ final class LegendAppState: ObservableObject {
             romInfo = info
             if info.valid {
                 statusBanner = info.isLegendBlack2
-                    ? "Sẵn sàng: \(info.title) (\(info.gameCode)) · Lõi melonDS No-JIT"
+                    ? "Sẵn sàng: \(info.title) (\(info.gameCode)) · Lõi melonDS 1.0 No-JIT"
                     : "ROM hợp lệ: \(info.title) (\(info.gameCode))"
             } else {
                 statusBanner = info.errorMessage
@@ -100,27 +108,52 @@ final class LegendAppState: ObservableObject {
         statusBanner = "Đã nhập file save mới (bản cũ đã được sao lưu)."
     }
 
-    func launchGame() -> Bool {
-        guard let url = romURL else { return false }
-        bridge.setLocalTrainerName(trainerName)
-        bridge.setFastForwardMultiplier(fastForwardMultiplier)
-        let ok = bridge.loadRom(
-            atPath: url.path,
-            savePath: saveStorageURL.path,
-            applyInMemoryCoopHook: applyInMemoryCoopHook
+    func syncLocalCharacterToBridge() {
+        let graphicId: UInt16 = selectedCharacterGender == 1 ? 0x0001 : 0x0000
+        let avatarClass: UInt8 = selectedCharacterGender == 1 ? 2 : 1
+        bridge.setLocalCharacter(
+            gender: selectedCharacterGender,
+            avatarGraphicId: graphicId,
+            trainerAvatarClass: avatarClass
         )
-        if ok {
-            isPlaying = true
-        } else {
-            statusBanner = "Không thể khởi chạy ROM trên melonDS."
+    }
+
+    func launchGame() {
+        guard let url = romURL, !isLoadingRom else { return }
+        isLoadingRom = true
+        statusBanner = "Đang nạp ROM vào melonDS (512 MB zero-copy)..."
+        bridge.setLocalTrainerName(trainerName)
+        syncLocalCharacterToBridge()
+        bridge.setFastForwardMultiplier(fastForwardMultiplier)
+
+        let romPath = url.path
+        let savePath = saveStorageURL.path
+        let hookEnabled = applyInMemoryCoopHook
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let ok = self.bridge.loadRom(
+                atPath: romPath,
+                savePath: savePath,
+                applyInMemoryCoopHook: hookEnabled
+            )
+            DispatchQueue.main.async {
+                self.isLoadingRom = false
+                if ok {
+                    self.statusBanner = "Đang chạy melonDS 1.0 No-JIT (60 FPS)"
+                    self.isPlaying = true
+                } else {
+                    self.statusBanner = "Không thể khởi chạy ROM trên melonDS."
+                }
+            }
         }
-        return ok
     }
 
     func stopGame() {
         bridge.leaveRoom()
         bridge.unloadRom()
         isPlaying = false
+        refreshStoredRom()
     }
 
     func refreshCoopHud() {

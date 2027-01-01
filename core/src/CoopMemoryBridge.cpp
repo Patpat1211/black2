@@ -11,6 +11,9 @@ CoopMemoryBridge::CoopMemoryBridge(PlatformKind localPlatform)
     : localPlatform_(localPlatform) {
     hostEventWorkCache_.fill(0);
     incomingWorldSnapshot_.fill(0);
+    localOverworld_.trainerGender = 0;
+    localOverworld_.avatarGraphicId = RomConstants::kDefaultMaleOverworldGraphicId;
+    localOverworld_.trainerAvatarClass = 0;
 }
 
 CoopMemoryBridge::~CoopMemoryBridge() {
@@ -34,15 +37,41 @@ void CoopMemoryBridge::SetLocalTrainerName(const std::string& name) {
     localTrainerName_ = name.empty() ? "Trainer" : name.substr(0, 19);
 }
 
-bool CoopMemoryBridge::StartHost(uint16_t udpPort, const std::string& roomCode, bool enableLevelSync, bool enableWildSync) {
+void CoopMemoryBridge::SetLocalCharacterProfile(uint8_t trainerGender, uint16_t avatarGraphicId, uint8_t trainerAvatarClass) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    localOverworld_.trainerGender = (trainerGender != 0) ? 1 : 0;
+    localOverworld_.avatarGraphicId = avatarGraphicId;
+    localOverworld_.trainerAvatarClass = trainerAvatarClass;
+}
+
+void CoopMemoryBridge::SetLocalBattleRoster3(const std::vector<CoopBattleMonSlot>& selectedUpTo3) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    localBattleRosterCount_ = static_cast<uint8_t>(
+        std::min<size_t>(selectedUpTo3.size(), RomConstants::kMaxCoopPartyPerPlayer)
+    );
+    localBattleRoster_.fill(CoopBattleMonSlot{});
+    for (uint8_t i = 0; i < localBattleRosterCount_; ++i) {
+        localBattleRoster_[i] = selectedUpTo3[i];
+    }
+}
+
+bool CoopMemoryBridge::StartHost(
+    uint16_t udpPort,
+    const std::string& roomCode,
+    bool enableLevelSync,
+    bool enableWildSync,
+    CoopDifficultyTier difficultyTier
+) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!socket_.Open(udpPort, true)) {
         return false;
     }
     isHost_ = true;
     connected_ = false;
+    standbyHostInBattle_ = false;
     levelSyncEnabled_ = enableLevelSync;
     wildSyncEnabled_ = enableWildSync;
+    difficultyTier_ = difficultyTier;
     roomCode_ = roomCode.substr(0, 6);
     sessionId_ = static_cast<uint32_t>(
         std::chrono::steady_clock::now().time_since_epoch().count() & 0x7FFFFFFFu
@@ -50,7 +79,10 @@ bool CoopMemoryBridge::StartHost(uint16_t udpPort, const std::string& roomCode, 
     nextSeq_ = 1;
     lastAckedSeq_ = 0;
     inCoopBattle_ = false;
+    battleControlMode_ = CoopBattleControlMode::None;
     pendingBattleInvite_ = false;
+    reconnectWindowUntilFrame_ = 0;
+    droppedPartnerName_.clear();
     return true;
 }
 
@@ -64,7 +96,6 @@ std::vector<DiscoveredRoom> CoopMemoryBridge::DiscoverLanRooms(uint16_t udpPort,
     const auto start = std::chrono::steady_clock::now();
     const auto req = EncodePacket(CoopPacketType::Discover, 0, 1, 0, kFlagNone, nullptr, 0);
     probe.Broadcast(udpPort, req.data(), req.size());
-    // Also probe localhost for single-device / simulator verification
     probe.SendTo(PeerEndpoint{"127.0.0.1", udpPort}, req.data(), req.size());
 
     uint8_t buf[1024];
@@ -91,6 +122,10 @@ std::vector<DiscoveredRoom> CoopMemoryBridge::DiscoverLanRooms(uint16_t udpPort,
                 room.badgeCount = rep.badgeCount;
                 room.hostLevelCap = rep.hostLevelCap;
                 room.levelSyncEnabled = rep.levelSyncEnabled != 0;
+                room.difficultyTier = static_cast<CoopDifficultyTier>(rep.difficultyTier);
+                room.hostInBattle = rep.hostInBattle != 0;
+                room.hostTrainerGender = rep.hostTrainerGender;
+                room.hostAvatarGraphicId = rep.hostAvatarGraphicId;
                 room.playerCount = rep.playerCount;
                 room.maxPlayers = rep.maxPlayers;
                 room.roomCode = std::string(rep.roomCode, strnlen(rep.roomCode, sizeof(rep.roomCode)));
@@ -110,7 +145,8 @@ bool CoopMemoryBridge::JoinRoom(
     const PeerEndpoint& hostEndpoint,
     const uint8_t* guestEventWork,
     uint8_t guestBadgeMask,
-    uint16_t guestConfig0
+    uint16_t guestConfig0,
+    bool isReconnect
 ) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!socket_.Open(0, true)) {
@@ -118,6 +154,7 @@ bool CoopMemoryBridge::JoinRoom(
     }
     isHost_ = false;
     connected_ = false;
+    standbyHostInBattle_ = false;
     peerEndpoint_ = hostEndpoint;
     localBadgeMask_ = guestBadgeMask;
     localConfig0_ = guestConfig0;
@@ -133,13 +170,17 @@ bool CoopMemoryBridge::JoinRoom(
     hello.badgeMask = guestBadgeMask;
     hello.config0 = guestConfig0;
     hello.personalLevelCap = personalCap.levelCap;
+    hello.trainerGender = localOverworld_.trainerGender;
+    hello.trainerAvatarClass = localOverworld_.trainerAvatarClass;
+    hello.isReconnect = isReconnect ? 1 : 0;
+    hello.avatarGraphicId = localOverworld_.avatarGraphicId;
     std::memcpy(hello.romGameCode, romGameCode_.data(), std::min<size_t>(4, romGameCode_.size()));
     std::memcpy(hello.romSha256Prefix, romShaPrefix_.data(), sizeof(hello.romSha256Prefix));
     std::strncpy(hello.trainerName, localTrainerName_.c_str(), sizeof(hello.trainerName) - 1);
 
     const auto pkt = EncodePacket(
         CoopPacketType::Hello,
-        0,
+        isReconnect ? sessionId_ : 0,
         nextSeq_++,
         0,
         kFlagReliable,
@@ -152,7 +193,7 @@ bool CoopMemoryBridge::JoinRoom(
 GuestMergeStats CoopMemoryBridge::LeaveRoom(uint8_t* outGuestPersonalEventWork) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (connected_ && socket_.IsOpen()) {
-        const auto bye = EncodePacket(CoopPacketType::Goodbye, sessionId_, nextSeq_++, lastAckedSeq_, kFlagNone, nullptr, 0);
+        const auto bye = EncodePacket(CoopPacketType::Goodbye, sessionId_, nextSeq_++, lastAckedSeq_, kFlagReliable, nullptr, 0);
         socket_.SendTo(peerEndpoint_, bye.data(), bye.size());
     }
     GuestMergeStats stats{};
@@ -165,19 +206,53 @@ GuestMergeStats CoopMemoryBridge::LeaveRoom(uint8_t* outGuestPersonalEventWork) 
     socket_.Close();
     connected_ = false;
     isHost_ = false;
+    standbyHostInBattle_ = false;
     inCoopBattle_ = false;
+    battleControlMode_ = CoopBattleControlMode::None;
     pendingBattleInvite_ = false;
+    partnerBattleRosterCount_ = 0;
+    partnerOverworld_ = OverworldStatePayload{};
     return stats;
+}
+
+void CoopMemoryBridge::SetLocalInSoloBattle(bool inSoloBattle) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool wasInBattle = localInSoloBattle_;
+    localInSoloBattle_ = inSoloBattle;
+    localOverworld_.inBattle = (localInSoloBattle_ || inCoopBattle_) ? 1 : 0;
+
+    // Notify standby Guest immediately when Host finishes a pre-existing solo battle
+    if (isHost_ && connected_ && wasInBattle && !inSoloBattle && !inCoopBattle_) {
+        const auto pkt = EncodePacket(CoopPacketType::BattleEnd, sessionId_, nextSeq_++, lastAckedSeq_, kFlagReliable, nullptr, 0);
+        socket_.SendTo(peerEndpoint_, pkt.data(), pkt.size());
+    }
 }
 
 void CoopMemoryBridge::OnVBlankFrame(uint32_t frameCounter) {
     std::lock_guard<std::mutex> lock(mutex_);
+    lastFrameCounter_ = frameCounter;
     PumpNetworkReceive(frameCounter);
+
+    // Mid-battle peer disconnect timeout detector (> 3.5s silence = 210 frames)
+    // Seamlessly hands partner's 3 Pokémon to Gen 5 Partner AI instead of softlocking the battle!
+    if (connected_ && inCoopBattle_ && battleControlMode_ == CoopBattleControlMode::LivePartnerLockstep) {
+        if (lastPeerRxFrame_ > 0 && frameCounter > lastPeerRxFrame_ + RomConstants::kCoopTurnTimeoutFrames) {
+            TriggerMidBattleAiFailoverLocked(frameCounter);
+        }
+    }
+
+    // Expire 30s reconnect grace window when not reconnected
+    if (!connected_ && reconnectWindowUntilFrame_ > 0 && frameCounter > reconnectWindowUntilFrame_) {
+        reconnectWindowUntilFrame_ = 0;
+        droppedPartnerName_.clear();
+    }
+
     ServiceLbc1Mailbox(frameCounter);
     ServiceDsr1LegacyMailbox(frameCounter);
 
-    // Send 30 Hz Overworld state updates (every 2 VBlank frames at 60 FPS) without blocking frame rendering
+    // Send 30 Hz Overworld state updates (including exact Nate/Rosa gender + native ROM MMdl avatarGraphicId)
     if (connected_ && (frameCounter % 2 == 0)) {
+        localOverworld_.inBattle = (localInSoloBattle_ || inCoopBattle_) ? 1 : 0;
         const auto pkt = EncodePacket(
             CoopPacketType::OverworldState,
             sessionId_,
@@ -206,9 +281,29 @@ void CoopMemoryBridge::OnVBlankFrame(uint32_t frameCounter) {
     }
 }
 
+void CoopMemoryBridge::TriggerMidBattleAiFailoverLocked(uint32_t frameCounter) {
+    battleControlMode_ = CoopBattleControlMode::AiPartnerFailover;
+    connected_ = false;
+    droppedPartnerName_ = partnerName_;
+    reconnectWindowUntilFrame_ = frameCounter + RomConstants::kCoopReconnectWindowFrames;
+    // Note: inCoopBattle_ stays true and partnerBattleRoster_[0..2] stays intact so local Gen 5 Partner AI
+    // finishes the Gym/Trainer battle cleanly using the partner's exact 3 Pokémon!
+}
+
 void CoopMemoryBridge::ServiceLbc1Mailbox(uint32_t frameCounter) {
     if (!mainRam_ || mainRamSize_ < RomConstants::kMainRamSize4MB) {
         return;
+    }
+
+    const uint32_t existingMagic = ReadRam32(RomConstants::kCoopMailboxRamAddr);
+    const bool coopActive = isHost_ || connected_ || inCoopBattle_;
+
+    // Boot-safety guard: NEVER touch DS MainRAM at 0x023A7800 during the first 180 boot frames
+    // or while completely offline, unless an ARM9 hook explicitly initialized the LBC1 mailbox!
+    if (existingMagic != RomConstants::kCoopMagic) {
+        if (!coopActive || frameCounter < RomConstants::kCoopBootRamGuardFrames) {
+            return;
+        }
     }
 
     CoopRamMailbox box{};
@@ -216,21 +311,23 @@ void CoopMemoryBridge::ServiceLbc1Mailbox(uint32_t frameCounter) {
         return;
     }
 
-    // Initialize LBC1 arena header if empty
     if (box.magic != RomConstants::kCoopMagic) {
         std::memset(&box, 0, sizeof(box));
         box.magic = RomConstants::kCoopMagic;
-        box.protocolVersion = 1;
+        box.protocolVersion = 2;
     }
 
+    const bool aiFailover = (battleControlMode_ == CoopBattleControlMode::AiPartnerFailover);
     box.hostHeartbeatFrame = frameCounter;
     box.flags =
         (connected_ ? 1u : 0u) |
         (isHost_ ? 2u : 0u) |
         (levelSyncEnabled_ ? 4u : 0u) |
-        (inCoopBattle_ ? 8u : 0u);
+        (inCoopBattle_ ? 8u : 0u) |
+        (aiFailover ? 16u : 0u) |
+        (standbyHostInBattle_ ? 32u : 0u);
 
-    // Read local player telemetry if ARM9 hook is active
+    // Read local player telemetry & live character appearance from RAM if ARM9 hook is active
     if (box.romHeartbeatFrame != 0) {
         localOverworld_.mapId = box.localMapId;
         localOverworld_.x = box.localX;
@@ -240,6 +337,9 @@ void CoopMemoryBridge::ServiceLbc1Mailbox(uint32_t frameCounter) {
         localOverworld_.moveAnim = box.localMoveAnim;
         localOverworld_.movementMode = box.localMovementMode;
         localOverworld_.leadSpecies = box.localLeadSpecies;
+        localOverworld_.trainerGender = box.localTrainerGender;
+        localOverworld_.trainerAvatarClass = box.localTrainerAvatarClass;
+        localOverworld_.avatarGraphicId = box.localAvatarGraphicId;
         localBadgeMask_ = box.localBadgeMask;
         localConfig0_ = box.localConfig0;
 
@@ -250,8 +350,8 @@ void CoopMemoryBridge::ServiceLbc1Mailbox(uint32_t frameCounter) {
         }
     }
 
-    // Write remote partner Overworld Actor state for zero-lag 60 FPS local rendering
-    box.partnerPresent = connected_ ? 1 : 0;
+    // Write remote partner Overworld Actor state (exact Nate/Rosa gender + native ROM MMdl graphic ID!)
+    box.partnerPresent = (connected_ && !standbyHostInBattle_) ? 1 : 0;
     box.partnerMapId = partnerOverworld_.mapId;
     box.partnerX = partnerOverworld_.x;
     box.partnerY = partnerOverworld_.y;
@@ -262,6 +362,9 @@ void CoopMemoryBridge::ServiceLbc1Mailbox(uint32_t frameCounter) {
     box.partnerLeadSpecies = partnerOverworld_.leadSpecies;
     box.partnerBadgeCount = partnerOverworld_.badgeCount;
     box.partnerLevelCap = partnerOverworld_.personalLevelCap;
+    box.partnerTrainerGender = partnerOverworld_.trainerGender;
+    box.partnerTrainerAvatarClass = partnerOverworld_.trainerAvatarClass;
+    box.partnerAvatarGraphicId = partnerOverworld_.avatarGraphicId;
 
     // Write Host-Authoritative Wild Encounter & Phenomenon Sync
     if (wildSyncEnabled_ && connected_) {
@@ -276,35 +379,40 @@ void CoopMemoryBridge::ServiceLbc1Mailbox(uint32_t frameCounter) {
         box.syncedWildPid = activeWildSync_.lockedPid;
     }
 
-    // Enforce Level Cap & Battle Sync Cap into RAM mailbox
     box.effectiveLevelCap = shadowWorld_.IsGuestSessionActive()
         ? shadowWorld_.EffectiveExpLevelCap()
         : ShadowWorldManager::EvaluateLevelCap(localConfig0_, localBadgeMask_, hostEventWorkCache_.data()).levelCap;
     box.battleLevelSyncCap = shadowWorld_.IsGuestSessionActive()
         ? shadowWorld_.EffectiveBattleSyncCap()
         : 0;
+    box.coopDifficultyTier = static_cast<uint8_t>(difficultyTier_);
+    box.battleAiFailoverActive = aiFailover ? 1 : 0;
+    box.battleState = inCoopBattle_ ? (aiFailover ? 5 : 2) : (pendingBattleInvite_ ? 1 : 0);
     box.ballThrowOwner = currentTurnBallOwner_;
+    box.maxPartyPerPlayer = RomConstants::kMaxCoopPartyPerPlayer;
+    box.enemyDoubleAiFlags = (difficultyTier_ == CoopDifficultyTier::StandardRom)
+        ? 0x07
+        : RomConstants::kGen5ExpertDoubleAiFlags;
 
     WriteRamBytes(RomConstants::kCoopMailboxRamAddr, &box, sizeof(box));
 }
 
 void CoopMemoryBridge::ServiceDsr1LegacyMailbox(uint32_t frameCounter) {
-    if (!mainRam_ || (frameCounter % 2 != 0)) {
+    if (!mainRam_ || frameCounter < RomConstants::kCoopBootRamGuardFrames || (frameCounter % 2 != 0)) {
         return;
     }
-    // Check known DSR1 magic addresses from PokemonLegendBlack2-Android.apk
     bool foundActive = false;
     for (uint32_t magicAddr : RomConstants::kDsr1KnownMagicAddrs) {
         if (ReadRam32(magicAddr) == RomConstants::kDsr1Magic) {
             foundActive = true;
-            WriteRam32(magicAddr + 4, frameCounter); // heartbeat
+            WriteRam32(magicAddr + 4, frameCounter);
             break;
         }
     }
     dsr1OnlineActive_ = foundActive;
 }
 
-void CoopMemoryBridge::PumpNetworkReceive(uint32_t /*frameCounter*/) {
+void CoopMemoryBridge::PumpNetworkReceive(uint32_t frameCounter) {
     if (!socket_.IsOpen()) {
         return;
     }
@@ -318,7 +426,7 @@ void CoopMemoryBridge::PumpNetworkReceive(uint32_t /*frameCounter*/) {
         PacketHeader hdr{};
         std::vector<uint8_t> payload;
         if (DecodePacket(raw, static_cast<size_t>(n), hdr, payload)) {
-            HandlePacket(sender, hdr, payload);
+            HandlePacket(sender, hdr, payload, frameCounter);
         }
     }
 }
@@ -326,11 +434,15 @@ void CoopMemoryBridge::PumpNetworkReceive(uint32_t /*frameCounter*/) {
 void CoopMemoryBridge::HandlePacket(
     const PeerEndpoint& sender,
     const PacketHeader& hdr,
-    const std::vector<uint8_t>& payload
+    const std::vector<uint8_t>& payload,
+    uint32_t frameCounter
 ) {
     const auto type = static_cast<CoopPacketType>(hdr.type);
     if (hdr.seq > lastAckedSeq_) {
         lastAckedSeq_ = hdr.seq;
+    }
+    if (type != CoopPacketType::Discover && type != CoopPacketType::DiscoverReply) {
+        lastPeerRxFrame_ = frameCounter;
     }
 
     switch (type) {
@@ -345,6 +457,11 @@ void CoopMemoryBridge::HandlePacket(
             rep.playerCount = connected_ ? 2 : 1;
             rep.maxPlayers = 2;
             rep.hostUdpPort = socket_.BoundPort();
+            rep.difficultyTier = static_cast<uint8_t>(difficultyTier_);
+            rep.hostInBattle = (localInSoloBattle_ || inCoopBattle_) ? 1 : 0;
+            rep.hostTrainerGender = localOverworld_.trainerGender;
+            rep.hostAvatarClass = localOverworld_.trainerAvatarClass;
+            rep.hostAvatarGraphicId = localOverworld_.avatarGraphicId;
             std::strncpy(rep.roomCode, roomCode_.c_str(), sizeof(rep.roomCode) - 1);
             std::strncpy(rep.hostTrainerName, localTrainerName_.c_str(), sizeof(rep.hostTrainerName) - 1);
             std::memcpy(rep.romGameCode, romGameCode_.data(), std::min<size_t>(4, romGameCode_.size()));
@@ -359,17 +476,30 @@ void CoopMemoryBridge::HandlePacket(
             HelloPayload hello{};
             std::memcpy(&hello, payload.data(), sizeof(hello));
 
+            const std::string joinerName(hello.trainerName, strnlen(hello.trainerName, sizeof(hello.trainerName)));
             const bool romMatches = std::memcmp(hello.romGameCode, romGameCode_.data(), 4) == 0;
+            const bool validReconnect =
+                !connected_ &&
+                reconnectWindowUntilFrame_ >= frameCounter &&
+                !droppedPartnerName_.empty() &&
+                (droppedPartnerName_ == joinerName);
+            const bool canAccept = romMatches && (!connected_ || validReconnect);
             const auto hostCap = ShadowWorldManager::EvaluateLevelCap(localConfig0_, localBadgeMask_, hostEventWorkCache_.data());
+            const bool hostBusyInBattle = localInSoloBattle_ || inCoopBattle_;
 
             WelcomePayload welcome{};
-            welcome.accepted = (romMatches && !connected_) ? 1 : 0;
-            welcome.rejectReason = !romMatches ? 1 : (connected_ ? 2 : 0);
+            welcome.accepted = canAccept ? 1 : 0;
+            welcome.rejectReason = !romMatches ? 1 : (!canAccept ? 2 : 0);
             welcome.hostBadgeMask = localBadgeMask_;
             welcome.hostLevelCap = hostCap.levelCap;
             welcome.hostConfig0 = localConfig0_;
             welcome.levelSyncEnabled = levelSyncEnabled_ ? 1 : 0;
             welcome.wildSyncEnabled = wildSyncEnabled_ ? 1 : 0;
+            welcome.difficultyTier = static_cast<uint8_t>(difficultyTier_);
+            welcome.hostInBattle = hostBusyInBattle ? 1 : 0;
+            welcome.hostTrainerGender = localOverworld_.trainerGender;
+            welcome.hostAvatarClass = localOverworld_.trainerAvatarClass;
+            welcome.hostAvatarGraphicId = localOverworld_.avatarGraphicId;
             welcome.initialWorldLcgSeed = worldLcgSeed_;
             std::strncpy(welcome.hostTrainerName, localTrainerName_.c_str(), sizeof(welcome.hostTrainerName) - 1);
 
@@ -379,10 +509,22 @@ void CoopMemoryBridge::HandlePacket(
             if (welcome.accepted) {
                 connected_ = true;
                 peerEndpoint_ = sender;
+                lastPeerRxFrame_ = frameCounter;
                 partnerPlatform_ = static_cast<PlatformKind>(hello.platform);
-                partnerName_ = std::string(hello.trainerName, strnlen(hello.trainerName, sizeof(hello.trainerName)));
+                partnerName_ = joinerName;
                 partnerOverworld_.badgeCount = ShadowWorldManager::CountBadges(hello.badgeMask);
                 partnerOverworld_.personalLevelCap = hello.personalLevelCap;
+                partnerOverworld_.trainerGender = hello.trainerGender;
+                partnerOverworld_.trainerAvatarClass = hello.trainerAvatarClass;
+                partnerOverworld_.avatarGraphicId = hello.avatarGraphicId;
+
+                if (validReconnect) {
+                    reconnectWindowUntilFrame_ = 0;
+                    droppedPartnerName_.clear();
+                    if (inCoopBattle_ && battleControlMode_ == CoopBattleControlMode::AiPartnerFailover) {
+                        battleControlMode_ = CoopBattleControlMode::LivePartnerLockstep;
+                    }
+                }
                 SendWorldSnapshotToPeer(sender);
             }
             break;
@@ -396,12 +538,17 @@ void CoopMemoryBridge::HandlePacket(
 
             connected_ = true;
             sessionId_ = hdr.sessionId;
+            lastPeerRxFrame_ = frameCounter;
             levelSyncEnabled_ = w.levelSyncEnabled != 0;
             wildSyncEnabled_ = w.wildSyncEnabled != 0;
+            difficultyTier_ = static_cast<CoopDifficultyTier>(w.difficultyTier);
+            standbyHostInBattle_ = (w.hostInBattle != 0);
             worldLcgSeed_ = w.initialWorldLcgSeed;
             partnerName_ = std::string(w.hostTrainerName, strnlen(w.hostTrainerName, sizeof(w.hostTrainerName)));
+            partnerOverworld_.trainerGender = w.hostTrainerGender;
+            partnerOverworld_.trainerAvatarClass = w.hostAvatarClass;
+            partnerOverworld_.avatarGraphicId = w.hostAvatarGraphicId;
 
-            // Initialize Shadow World immediately with Host cap metadata (full EventWork snapshot follows in chunks)
             shadowWorld_.BeginGuestSession(
                 hostEventWorkCache_.data(),
                 localBadgeMask_,
@@ -447,7 +594,7 @@ void CoopMemoryBridge::HandlePacket(
                 uint32_t echoedFrame = 0;
                 std::memcpy(&echoedFrame, payload.data(), sizeof(uint32_t));
                 if (echoedFrame <= lastPingSentFrame_ + 60) {
-                    rttMs_ = 16; // bounded sub-frame update; real wall clock updated on UI layer
+                    rttMs_ = 16;
                 }
             }
             break;
@@ -456,6 +603,9 @@ void CoopMemoryBridge::HandlePacket(
         case CoopPacketType::OverworldState: {
             if (payload.size() == sizeof(OverworldStatePayload)) {
                 std::memcpy(&partnerOverworld_, payload.data(), sizeof(partnerOverworld_));
+                if (!isHost_ && standbyHostInBattle_ && partnerOverworld_.inBattle == 0) {
+                    standbyHostInBattle_ = false;
+                }
             }
             break;
         }
@@ -488,16 +638,41 @@ void CoopMemoryBridge::HandlePacket(
         case CoopPacketType::BattleInvite: {
             if (payload.size() == sizeof(BattleInvitePayload)) {
                 std::memcpy(&lastBattleInvite_, payload.data(), sizeof(lastBattleInvite_));
+                partnerBattleRosterCount_ = std::min<uint8_t>(
+                    lastBattleInvite_.senderPartyCount,
+                    RomConstants::kMaxCoopPartyPerPlayer
+                );
+                for (uint8_t i = 0; i < partnerBattleRosterCount_; ++i) {
+                    partnerBattleRoster_[i] = lastBattleInvite_.senderParty[i];
+                }
+                partnerOverworld_.trainerGender = lastBattleInvite_.senderTrainerGender;
+                partnerOverworld_.trainerAvatarClass = lastBattleInvite_.senderAvatarClass;
                 pendingBattleInvite_ = true;
             }
             break;
         }
 
         case CoopPacketType::BattleJoin: {
-            inCoopBattle_ = true;
-            pendingBattleInvite_ = false;
-            battleTurnNumber_ = 1;
-            currentTurnBallOwner_ = 0;
+            if (payload.size() == sizeof(BattleJoinPayload)) {
+                BattleJoinPayload join{};
+                std::memcpy(&join, payload.data(), sizeof(join));
+                if (join.accepted) {
+                    partnerBattleRosterCount_ = std::min<uint8_t>(
+                        join.joinerPartyCount,
+                        RomConstants::kMaxCoopPartyPerPlayer
+                    );
+                    for (uint8_t i = 0; i < partnerBattleRosterCount_; ++i) {
+                        partnerBattleRoster_[i] = join.joinerParty[i];
+                    }
+                    partnerOverworld_.trainerGender = join.joinerTrainerGender;
+                    partnerOverworld_.trainerAvatarClass = join.joinerAvatarClass;
+                    inCoopBattle_ = true;
+                    battleControlMode_ = CoopBattleControlMode::LivePartnerLockstep;
+                    pendingBattleInvite_ = false;
+                    battleTurnNumber_ = 1;
+                    currentTurnBallOwner_ = 0;
+                }
+            }
             break;
         }
 
@@ -515,15 +690,24 @@ void CoopMemoryBridge::HandlePacket(
 
         case CoopPacketType::BattleEnd: {
             inCoopBattle_ = false;
+            battleControlMode_ = CoopBattleControlMode::None;
             pendingBattleInvite_ = false;
+            standbyHostInBattle_ = false;
             currentTurnBallOwner_ = 0;
             break;
         }
 
         case CoopPacketType::Goodbye: {
-            connected_ = false;
-            inCoopBattle_ = false;
-            pendingBattleInvite_ = false;
+            if (inCoopBattle_) {
+                // Partner intentionally left mid-battle -> hand their 3 Pokémon cleanly to Partner AI!
+                TriggerMidBattleAiFailoverLocked(frameCounter);
+            } else {
+                connected_ = false;
+                standbyHostInBattle_ = false;
+                pendingBattleInvite_ = false;
+                partnerBattleRosterCount_ = 0;
+                partnerOverworld_ = OverworldStatePayload{};
+            }
             break;
         }
 
@@ -553,9 +737,19 @@ void CoopMemoryBridge::SendBattleInvite(uint8_t battleKind, uint16_t trainerOrSp
     inv.effectiveLevelCap = shadowWorld_.IsGuestSessionActive() ? shadowWorld_.EffectiveBattleSyncCap() : 0;
     inv.mapId = localOverworld_.mapId;
     inv.trainerOrSpeciesId = trainerOrSpeciesId;
+    inv.difficultyTier = static_cast<uint8_t>(difficultyTier_);
+    inv.maxPartyPerPlayer = RomConstants::kMaxCoopPartyPerPlayer;
     inv.initialBattleSeed = StepGen5Lcg(worldLcgSeed_);
+    inv.senderPartyCount = localBattleRosterCount_;
+    inv.senderTrainerGender = localOverworld_.trainerGender;
+    inv.senderAvatarClass = localOverworld_.trainerAvatarClass;
+    for (uint8_t i = 0; i < localBattleRosterCount_; ++i) {
+        inv.senderParty[i] = localBattleRoster_[i];
+    }
+
     lastBattleInvite_ = inv;
     inCoopBattle_ = true;
+    battleControlMode_ = CoopBattleControlMode::LivePartnerLockstep;
     battleTurnNumber_ = 1;
     currentTurnBallOwner_ = 0;
 
@@ -568,16 +762,27 @@ void CoopMemoryBridge::AcceptPendingBattleInvite() {
     if (!connected_ || !pendingBattleInvite_) return;
     pendingBattleInvite_ = false;
     inCoopBattle_ = true;
+    battleControlMode_ = CoopBattleControlMode::LivePartnerLockstep;
     battleTurnNumber_ = 1;
     currentTurnBallOwner_ = 0;
 
-    const auto pkt = EncodePacket(CoopPacketType::BattleJoin, sessionId_, nextSeq_++, lastAckedSeq_, kFlagReliable, &lastBattleInvite_, sizeof(lastBattleInvite_));
+    BattleJoinPayload join{};
+    join.accepted = 1;
+    join.joinerPartyCount = localBattleRosterCount_;
+    join.joinerTrainerGender = localOverworld_.trainerGender;
+    join.joinerAvatarClass = localOverworld_.trainerAvatarClass;
+    join.echoedBattleSeed = lastBattleInvite_.initialBattleSeed;
+    for (uint8_t i = 0; i < localBattleRosterCount_; ++i) {
+        join.joinerParty[i] = localBattleRoster_[i];
+    }
+
+    const auto pkt = EncodePacket(CoopPacketType::BattleJoin, sessionId_, nextSeq_++, lastAckedSeq_, kFlagReliable, &join, sizeof(join));
     socket_.SendTo(peerEndpoint_, pkt.data(), pkt.size());
 }
 
 void CoopMemoryBridge::SubmitBattleTurnAction(uint8_t actionType, uint16_t moveOrItemId, uint8_t targetSlot) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!connected_ || !inCoopBattle_) return;
+    if (!connected_ || !inCoopBattle_ || battleControlMode_ != CoopBattleControlMode::LivePartnerLockstep) return;
     BattleTurnLockstepPayload turn{};
     turn.turnNumber = battleTurnNumber_;
     turn.playerSlot = isHost_ ? 1 : 2;
@@ -597,6 +802,7 @@ void CoopMemoryBridge::SubmitBattleTurnAction(uint8_t actionType, uint16_t moveO
 void CoopMemoryBridge::EndCoopBattle() {
     std::lock_guard<std::mutex> lock(mutex_);
     inCoopBattle_ = false;
+    battleControlMode_ = CoopBattleControlMode::None;
     pendingBattleInvite_ = false;
     currentTurnBallOwner_ = 0;
     if (connected_) {
@@ -641,10 +847,24 @@ void CoopMemoryBridge::BroadcastWildPhenomenon(
     socket_.SendTo(peerEndpoint_, pkt.data(), pkt.size());
 }
 
+std::vector<CoopBattleMonSlot> CoopMemoryBridge::PartnerBattleRoster() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<CoopBattleMonSlot> out;
+    out.reserve(partnerBattleRosterCount_);
+    for (uint8_t i = 0; i < partnerBattleRosterCount_; ++i) {
+        out.push_back(partnerBattleRoster_[i]);
+    }
+    return out;
+}
+
+uint16_t CoopMemoryBridge::BoundUdpPort() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return socket_.BoundPort();
+}
+
 bool CoopMemoryBridge::IsSaveStateAllowed() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    // Matches Android's rule: "Hãy thoát phiên online để dùng trạng thái lưu."
-    return !connected_ && !isHost_ && !dsr1OnlineActive_;
+    return !connected_ && !isHost_ && !dsr1OnlineActive_ && !inCoopBattle_;
 }
 
 CoopHudStatus CoopMemoryBridge::GetHudStatus() const {
@@ -653,15 +873,40 @@ CoopHudStatus CoopMemoryBridge::GetHudStatus() const {
     s.connected = connected_;
     s.isHost = isHost_;
     s.inCoopBattle = inCoopBattle_;
+    s.standbyHostInBattle = standbyHostInBattle_;
+    s.aiFailoverActive = (battleControlMode_ == CoopBattleControlMode::AiPartnerFailover);
     s.guestAheadShieldActive = shadowWorld_.IsGuestSessionActive() && shadowWorld_.IsGuestAheadOfHost();
     s.effectiveBattleCap = shadowWorld_.EffectiveBattleSyncCap();
     s.battleLevelSyncActive = s.effectiveBattleCap > 0;
-    s.saveStateLocked = connected_ || isHost_ || dsr1OnlineActive_;
+    s.saveStateLocked = connected_ || isHost_ || dsr1OnlineActive_ || inCoopBattle_;
+    s.difficultyTier = difficultyTier_;
+    s.maxPartyPerPlayer = RomConstants::kMaxCoopPartyPerPlayer;
+    s.partnerPartyCount = partnerBattleRosterCount_;
+
+    if (s.aiFailoverActive) {
+        s.sessionPhase = CoopSessionPhase::InBattleAiFailover;
+    } else if (inCoopBattle_) {
+        s.sessionPhase = CoopSessionPhase::InCoopBattle;
+    } else if (connected_ && standbyHostInBattle_) {
+        s.sessionPhase = CoopSessionPhase::ConnectedStandbyHostInBattle;
+    } else if (connected_) {
+        s.sessionPhase = CoopSessionPhase::ConnectedOverworldSync;
+    } else if (isHost_) {
+        s.sessionPhase = CoopSessionPhase::HostingWaiting;
+    } else {
+        s.sessionPhase = CoopSessionPhase::Offline;
+    }
+
     s.rttMs = rttMs_;
     s.localMapId = localOverworld_.mapId;
     s.partnerMapId = partnerOverworld_.mapId;
     s.partnerX = partnerOverworld_.x;
     s.partnerY = partnerOverworld_.y;
+    s.localTrainerGender = localOverworld_.trainerGender;
+    s.localAvatarGraphicId = localOverworld_.avatarGraphicId;
+    s.partnerTrainerGender = partnerOverworld_.trainerGender;
+    s.partnerTrainerAvatarClass = partnerOverworld_.trainerAvatarClass;
+    s.partnerAvatarGraphicId = partnerOverworld_.avatarGraphicId;
     s.personalLevelCap = shadowWorld_.IsGuestSessionActive()
         ? shadowWorld_.PersonalCap().levelCap
         : ShadowWorldManager::EvaluateLevelCap(localConfig0_, localBadgeMask_, hostEventWorkCache_.data()).levelCap;

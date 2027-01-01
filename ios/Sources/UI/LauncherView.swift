@@ -83,7 +83,7 @@ struct LauncherView: View {
             Text("POKÉMON LEGEND BLACK 2")
                 .font(.title2.bold())
                 .foregroundStyle(.cyan)
-            Text("Giả lập iOS Native (melonDS No-JIT 60 FPS) · Co-op Realtime iOS ↔ Android")
+            Text("Giả lập iOS Native (melonDS 1.0 No-JIT 60 FPS) · Co-op Realtime iOS ↔ Android")
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.85))
             Text(appState.statusBanner)
@@ -101,7 +101,7 @@ struct LauncherView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(appState.romInfo?.title ?? "Chưa có ROM (.nds)")
                         .font(.headline)
-                    Text(appState.romURL != nil ? "Mã ROM: \(appState.romInfo?.gameCode ?? "?") · Co-op Hook RAM: \(appState.applyInMemoryCoopHook ? "Bật" : "Tắt")" : "Hãy chọn file Pokemon.Legend.Black.2.Beta.4.0.2.nds")
+                    Text(appState.romURL != nil ? "Mã ROM: \(appState.romInfo?.gameCode ?? "?") · Boot sạch (Zero-Copy 512 MB)" : "Hãy chọn file Pokemon.Legend.Black.2.Beta.4.0.2.nds")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -110,19 +110,29 @@ struct LauncherView: View {
                     showRomPicker = true
                 }
                 .buttonStyle(.bordered)
+                .disabled(appState.isLoadingRom)
             }
 
             Button {
-                _ = appState.launchGame()
+                appState.launchGame()
             } label: {
-                Label("VÀO GAME", systemImage: "play.fill")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                HStack(spacing: 10) {
+                    if appState.isLoadingRom {
+                        ProgressView()
+                            .tint(.white)
+                        Text("ĐANG NẠP ROM...")
+                            .font(.headline)
+                    } else {
+                        Label("VÀO GAME", systemImage: "play.fill")
+                            .font(.headline)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
             }
             .buttonStyle(.borderedProminent)
             .tint(.cyan)
-            .disabled(appState.romInfo?.valid != true)
+            .disabled(appState.romInfo?.valid != true || appState.isLoadingRom)
         }
         .padding()
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
@@ -141,7 +151,7 @@ struct LauncherView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.indigo)
             }
-            Text("• Không stream video / không delay render: mỗi máy tự chạy 60 FPS, đồng bộ qua RAM LBC1 (UDP 39452).\n• Khiên bảo vệ Save người chơi trước & Level Cap (0x023BFC8C): không làm lùi cờ cốt truyện và hỗ trợ hạ cấp tạm thời trong trận Co-op.")
+            Text("• Đồng bộ đúng nhân vật gốc từ RAM (Nate / Rosa & trang phục MMdl trong ROM, không vẽ đè sprite giả).\n• Luật đánh Gym/Boss 2 người: mỗi người mang tối đa 3 Pokémon (3+3 = 6), tự tăng độ khó 2v2 AI & tự chuyển AI Partner nếu rớt mạng giữa trận.")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.75))
         }
@@ -157,7 +167,13 @@ struct LauncherView: View {
             TextField("Tên Trainer Co-op", text: $appState.trainerName)
                 .textFieldStyle(.roundedBorder)
 
-            Toggle("Bật vá RAM Co-op LBC1 (không sửa file .nds gốc)", isOn: $appState.applyInMemoryCoopHook)
+            Picker("Nhân vật (tự khớp RAM khi vào game)", selection: $appState.selectedCharacterGender) {
+                Text("Nam (Nate)").tag(UInt8(0))
+                Text("Nữ (Rosa)").tag(UInt8(1))
+            }
+            .pickerStyle(.segmented)
+
+            Toggle("Vá ArenaHi RAM Co-op nâng cao (tắt mặc định để boot sạch)", isOn: $appState.applyInMemoryCoopHook)
 
             Picker("Tốc độ Fast Forward", selection: $appState.fastForwardMultiplier) {
                 Text("1x").tag(1)

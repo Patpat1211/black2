@@ -15,6 +15,12 @@ enum class EventDeltaKind : uint8_t {
     TrainerDefeat = 4,
 };
 
+enum class CoopDifficultyTier : uint8_t {
+    StandardRom = 0,      // Giữ nguyên độ khó gốc của ROM
+    BalancedCoop2P = 1,   // Tự cân bằng 2v2: chống 2v1, +1..2 Lv, Expert Double AI
+    HardLegendCoop2P = 2, // Chế độ Co-op Khó: Full 31 IV, +2..3 Lv, +15% HP Boss Gym/Story, Expert Double AI
+};
+
 struct EventDelta {
     EventDeltaKind kind = EventDeltaKind::FlagSet;
     uint16_t id = 0;
@@ -23,6 +29,7 @@ struct EventDelta {
 
 struct BattlePokemonSnapshot {
     uint8_t slotIndex = 0;
+    uint16_t species = 0;
     uint8_t level = 1;
     uint16_t currentHp = 1;
     uint16_t maxHp = 1;
@@ -31,6 +38,29 @@ struct BattlePokemonSnapshot {
     uint16_t spe = 1;
     uint16_t spa = 1;
     uint16_t spd = 1;
+    bool isEgg = false;
+};
+
+struct EnemyTrainerMonSpec {
+    uint16_t species = 0;
+    uint8_t level = 1;
+    uint8_t ivs = 0;
+    uint16_t hpPercentBoost = 100; // 100 = 1.0x, 115 = +15% Boss HP
+    bool isAce = false;
+};
+
+struct CoopEnemyScalingResult {
+    std::vector<EnemyTrainerMonSpec> scaledParty;
+    bool promotedToDoubleMulti = false;
+    uint8_t aiFlags = 0x07;
+    uint8_t addedReinforcementCount = 0;
+};
+
+struct CoopMultiBattleRoster {
+    std::vector<BattlePokemonSnapshot> hostActive3;  // Max 3 eligible Pokémon
+    std::vector<BattlePokemonSnapshot> guestActive3; // Max 3 eligible Pokémon
+    uint8_t combinedCount = 0;                       // Always <= 6
+    bool levelSyncApplied = false;
 };
 
 struct LevelCapReport {
@@ -108,6 +138,29 @@ public:
     static std::vector<BattlePokemonSnapshot> ScalePartyForCoopBattle(
         const std::vector<BattlePokemonSnapshot>& originalParty,
         uint8_t battleSyncCap
+    );
+
+    // Selects up to 3 battle-eligible Pokémon (non-fainted, non-egg) per player according to preferred slot indices.
+    static std::vector<BattlePokemonSnapshot> SelectCoopParty3(
+        const std::vector<BattlePokemonSnapshot>& fullParty,
+        const std::vector<uint8_t>& preferredSlotIndices = {}
+    );
+
+    // Builds the 3+3=6 Gen 5 Multi-Battle roster for Gym / Boss / Trainer Co-op battles.
+    static CoopMultiBattleRoster BuildCoopMultiBattleRoster(
+        const std::vector<BattlePokemonSnapshot>& hostFullParty,
+        const std::vector<uint8_t>& hostSelectedSlots,
+        const std::vector<BattlePokemonSnapshot>& guestFullParty,
+        const std::vector<uint8_t>& guestSelectedSlots,
+        uint8_t hostBattleSyncCap
+    );
+
+    // Scales NPC Trainer / Gym Leader / Story Boss roster & AI for fair 2-player (3+3) challenge.
+    static CoopEnemyScalingResult ScaleEnemyRosterForCoop2P(
+        const std::vector<EnemyTrainerMonSpec>& baseEnemyParty,
+        uint8_t battleKind,
+        uint8_t hostLevelCap,
+        CoopDifficultyTier difficultyTier
     );
 
     void SavePreBattleParty(const std::vector<BattlePokemonSnapshot>& originalParty);

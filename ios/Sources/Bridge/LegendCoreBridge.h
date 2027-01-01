@@ -21,6 +21,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) uint8_t badgeCount;
 @property (nonatomic, assign) uint8_t hostLevelCap;
 @property (nonatomic, assign) BOOL levelSyncEnabled;
+@property (nonatomic, assign) uint8_t difficultyTier;
+@property (nonatomic, assign) BOOL hostInBattle;
+@property (nonatomic, assign) uint8_t hostTrainerGender;
+@property (nonatomic, assign) uint16_t hostAvatarGraphicId;
 @property (nonatomic, assign) uint8_t playerCount;
 @property (nonatomic, assign) uint8_t maxPlayers;
 @property (nonatomic, assign) uint32_t rttMs;
@@ -30,14 +34,23 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL connected;
 @property (nonatomic, assign) BOOL isHost;
 @property (nonatomic, assign) BOOL inCoopBattle;
+@property (nonatomic, assign) BOOL standbyHostInBattle;
+@property (nonatomic, assign) BOOL aiFailoverActive;
 @property (nonatomic, assign) BOOL guestAheadShieldActive;
 @property (nonatomic, assign) BOOL battleLevelSyncActive;
 @property (nonatomic, assign) BOOL saveStateLocked;
+@property (nonatomic, assign) uint8_t difficultyTier;
+@property (nonatomic, assign) uint8_t maxPartyPerPlayer;
+@property (nonatomic, assign) uint8_t partnerPartyCount;
 @property (nonatomic, assign) uint32_t rttMs;
 @property (nonatomic, assign) uint16_t localMapId;
 @property (nonatomic, assign) uint16_t partnerMapId;
 @property (nonatomic, assign) int16_t partnerX;
 @property (nonatomic, assign) int16_t partnerY;
+@property (nonatomic, assign) uint8_t localTrainerGender;
+@property (nonatomic, assign) uint16_t localAvatarGraphicId;
+@property (nonatomic, assign) uint8_t partnerTrainerGender;
+@property (nonatomic, assign) uint16_t partnerAvatarGraphicId;
 @property (nonatomic, assign) uint8_t personalLevelCap;
 @property (nonatomic, assign) uint8_t hostLevelCap;
 @property (nonatomic, assign) uint8_t effectiveBattleCap;
@@ -74,7 +87,8 @@ NS_ASSUME_NONNULL_BEGIN
 // Network & Real-Time Co-op (iOS <-> iOS and iOS <-> Android)
 - (NSArray<NSString *> *)localIPv4Addresses NS_SWIFT_NAME(localIPv4Addresses());
 - (void)setLocalTrainerName:(NSString *)name NS_SWIFT_NAME(setLocalTrainerName(_:));
-- (BOOL)startHostOnPort:(uint16_t)udpPort roomCode:(NSString *)roomCode enableLevelSync:(BOOL)levelSync enableWildSync:(BOOL)wildSync NS_SWIFT_NAME(startHost(onPort:roomCode:enableLevelSync:enableWildSync:));
+- (void)setLocalCharacterGender:(uint8_t)gender avatarGraphicId:(uint16_t)avatarGraphicId trainerAvatarClass:(uint8_t)avatarClass NS_SWIFT_NAME(setLocalCharacter(gender:avatarGraphicId:trainerAvatarClass:));
+- (BOOL)startHostOnPort:(uint16_t)udpPort roomCode:(NSString *)roomCode enableLevelSync:(BOOL)levelSync enableWildSync:(BOOL)wildSync difficultyTier:(uint8_t)difficultyTier NS_SWIFT_NAME(startHost(onPort:roomCode:enableLevelSync:enableWildSync:difficultyTier:));
 - (NSArray<LegendDiscoveredRoomObjC *> *)discoverLanRoomsOnPort:(uint16_t)udpPort timeoutMs:(uint32_t)timeoutMs NS_SWIFT_NAME(discoverLanRooms(onPort:timeoutMs:));
 - (BOOL)joinRoomAtIp:(NSString *)ip port:(uint16_t)port guestBadgeMask:(uint8_t)badgeMask guestConfig0:(uint16_t)config0 NS_SWIFT_NAME(joinRoom(atIp:port:guestBadgeMask:guestConfig0:));
 - (void)leaveRoom NS_SWIFT_NAME(leaveRoom());

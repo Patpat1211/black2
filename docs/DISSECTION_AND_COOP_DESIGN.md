@@ -158,3 +158,53 @@ uint8_t GetCurrentLevelCap(GameData* gameData) {
   - `0x11 EVENT_WORK_DELTA` (reliable ACK): `kind` (`FLAG_SET`, `WORK_VAR_SET`, `TRAINER_DEFEAT`), `id`, `value`.
   - `0x12 WILD_SPAWN_SYNC` (reliable): Host phát `mapId`, `lcgSeed64`, `phenomenonActive`, `phenomX`, `phenomY`, `phenomType`, `lockedSpecies`, `lockedLevel`, `lockedPid` để 2 máy gặp đồng bộ cỏ rung & Pokémon hoang dã.
   - `0x20 BATTLE_INVITE / 0x21 BATTLE_JOIN / 0x22 BATTLE_TURN_LOCKSTEP / 0x23 BATTLE_END`: Đồng bộ trận Multi Battle 2 người (seed RNG 64-bit đầu lượt, lệnh chọn chiêu của 2 người, mutex khóa ném Poké Ball tránh nhân đôi Pokémon hoang dã, và áp dụng `effectiveLevelCap`).
+
+
+---
+
+## 6. Thiết kế Gameplay Co-op 2 Người Chơi (Đồng bộ Nhân vật Gốc, Luật 3+3, Tăng Độ Khó 2P & Xử lý Rớt Mạng Giữa Trận)
+
+### 6.1. Đồng bộ đúng Nhân vật người chơi chọn (KHÔNG vẽ đè sprite giả!)
+- Trong `Pokemon.Legend.Black.2.Beta.4.0.2.nds`, dữ liệu nhân vật được lưu tại:
+  - **`MyStatus` (`SaveData` Block `0x1C`, hàm `0x02008F00`)**:
+    - `+0x04`: Tên Trainer (UTF-16, 8 ký tự).
+    - `+0x14`: Trainer ID / Secret ID (`u32`).
+    - `+0x20`: `trainerAvatarClass` (`u8`) — lớp Trainer Card / back-sprite trong Multi-Battle.
+    - `+0x21`: `trainerGender` (`u8`: **`0` = Nam / Nate**, **`1` = Nữ / Rosa**).
+  - **`FieldPlayer / MMdl` (`*(void**)(gameData + 0x1A4)`, hàm `0x02017384`)**:
+    - Lưu trực tiếp mã đồ họa Overworld **`avatarGraphicId` (`objCode`, `u16`)** từ kho BTX0 `a/0/4/8` của ROM theo đúng nhân vật và trạng thái hiện tại (Đi bộ / Chạy giày / Đạp xe / Bơi Surf / Câu cá / Trang phục mod riêng).
+- **Cơ chế đồng bộ**:
+  - Tuyệt đối **không vẽ đè hình dán (overlay UI sprite)** cố định trên màn hình.
+  - Gói `HELLO` (`0x03`), `WELCOME` (`0x04`) và `OVERWORLD_STATE` (`0x10`, 30 Hz) mang theo trọn bộ `(trainerGender, trainerAvatarClass, avatarGraphicId, movementMode, dir, moveAnim)` và ghi vào `CoopRamMailbox` (`0x023A7800`).
+  - Máy nhận dùng chính mã `partnerAvatarGraphicId` để tạo thực thể `MMdl` (`ObjEvent`) gốc trong hệ thống đồ họa 3D của ROM (tự đúng chiều sâu che khuất sau cây/nhà/NPC, bóng đổ, và back-sprite đúng Nam/Nữ trong trận `2v2`).
+
+### 6.2. Luật Đội Hình `3 + 3 = 6` khi đánh Gym / Boss / Trainer Co-op
+- Khi 2 người cùng vào trận đánh Gym Leader (6 Pokémon), Boss cốt truyện hoặc NPC Trainer theo thể thức **Gen 5 Multi-Battle (`2v2`)**:
+  - **Tổng phe người chơi luôn bị khóa ở trần 6 Pokémon (`3 + 3`)**, tuyệt đối không cho mang `6 + 6 = 12` con để tránh phá vỡ cân bằng game.
+  - **Host** chọn tối đa **3 Pokémon** sống (không phải trứng), **Guest** chọn tối đa **3 Pokémon** sống (`ShadowWorldManager::SelectCoopParty3` & `BuildCoopMultiBattleRoster`).
+  - Nếu 1 người mới đầu game chỉ có 1–2 Pokémon, người đó mang số con hiện có; người còn lại vẫn bị giới hạn trần 3 con.
+  - Nếu Guest đang chơi xa hơn Host và `Level Sync` đang bật, 3 Pokémon Guest mang vào sẽ tự hạ tạm về đúng `HostLevelCap` (ví dụ `Lv.22` tại Gym Cheren) rồi hoàn trả nguyên vẹn sau trận.
+  - Snapshot 3 Pokémon của mỗi máy được gửi qua `BATTLE_INVITE` (`0x20`) và `BATTLE_JOIN` (`0x21`) ngay trước Turn 1 để 2 máy cùng dựng đội hình `3+3` cục bộ và sẵn sàng cho cơ chế dự phòng AI khi rớt mạng.
+
+### 6.3. Tự Động Tăng Độ Khó khi có 2 Người Chơi (Co-op 2P Difficulty Scaling)
+Host có thể chọn 1 trong 3 mức trong phòng (`CoopDifficultyTier`):
+
+| Chế độ | Trainer thường (1 NPC `< 4` con) | Gym Leader / Boss Cốt Truyện (5–6 con) | AI Chiến đấu |
+| :--- | :--- | :--- | :--- |
+| **`StandardRom` (0)** | Giữ nguyên chỉ số & số lượng ROM gốc | Giữ nguyên chỉ số ROM gốc | `0x07` / `0x87` nếu >=2 con |
+| **`BalancedCoop2P` (1 — Mặc định)** | Chống `2v1`: nâng lên **2v2**, tự bổ sung đội hình lên tối thiểu **4 Pokémon**, `+1 Lv` (trần `HostCap + 1`), IV >= `25` | Đánh **2v2 Multi-Battle**, sub-ace `+2 Lv` / Ace `+1 Lv` (trần `HostCap + 1`), IV >= `28` (Ace `31/31`) | **`0x87` Expert Double/Multi AI** (biết phối hợp chiêu đôi) |
+| **`HardLegendCoop2P` (2)** | Nâng lên **2v2** tối thiểu **4 Pokémon**, `+2 Lv` (trần `HostCap + 1`), IV >= `30` | Đánh **2v2 Multi-Battle**, sub-ace `+3 Lv` / Ace `+2 Lv` (trần `HostCap + 2`), **Full 31/31 IV**, **+15% HP Boss Shield** | **`0x87` Expert Double/Multi AI** |
+
+### 6.4. Mọi Trường Hợp Vào Phòng, Thoát Phòng & Rớt Mạng Giữa Trận
+1. **Vào phòng khi Host đang đi ngoài map (`ConnectedOverworldSync`)**:
+   - Guest sao lưu `PersonalBaselineEventWork`, nạp `ShadowWorld` theo `WorldSnapshot` của Host, đồng bộ nhân vật & `LCG Seed` và bắt đầu chơi chung ngay.
+2. **Vào phòng khi Host ĐANG DỞ TRẬN ĐẤU hoặc Cutscene (`ConnectedStandbyHostInBattle`)**:
+   - Gói `WELCOME` báo `hostInBattle = 1`. Guest vẫn vào phòng thành công ở chế độ **Chờ (Standby)**, không chèn ngang làm hỏng trạng thái trận của Host. Ngay khi Host đánh xong và gửi `BATTLE_END` (`0x23`), 2 máy tự chuyển sang `ConnectedOverworldSync`.
+3. **Thoát phòng chủ động ngoài trận (`LeaveRoom`)**:
+   - Gửi `GOODBYE` (`0x07`), máy còn lại xóa ngay `MMdl` của đồng đội và tiếp tục chơi đơn 60 FPS không cần load lại game.
+   - Máy Guest thực thi **Monotonic Forward-Only Merge (`CommitToPersonalSave`)**: giữ lại Pokémon/EXP/tiền mới kiếm, không bao giờ làm lùi cờ cốt truyện hay `Level Cap` của người chơi đi trước.
+4. **Thoát phòng / Mất Wi-Fi / Văng App ĐANG GIỮA TRẬN ĐẤU (`InBattleAiFailover`)**:
+   - Nếu quá **3.5 giây (`210` frames)** không nhận được gói từ đồng đội trong trận `InCoopBattle` (hoặc nhận `GOODBYE` giữa trận):
+     - **Tuyệt đối không treo màn hình chờ lượt vĩnh viễn và không hủy trận!**
+     - Máy ở lại lập tức kích hoạt **`AiPartnerFailover`**: chuyển 3 Pokémon đã snapshot (`partnerBattleRoster[0..2]`) của đồng đội sang **Gen 5 Partner AI** tự chọn chiêu (giống đánh cặp cùng Hugh / Cheren trong cốt truyện Black 2) cho đến khi kết thúc trận Gym/Trainer bình thường.
+     - Mở **cửa sổ kết nối lại 30 giây (`1800` frames)**: nếu máy bị rớt bấm kết nối lại trong 30 giây, phiên Co-op tự khôi phục quyền điều khiển trực tiếp (`LivePartnerLockstep`) mà không mất phòng!

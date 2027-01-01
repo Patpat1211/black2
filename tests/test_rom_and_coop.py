@@ -227,13 +227,18 @@ def test_live_udp_ios_android_crossplay() -> None:
     client_sock.settimeout(1.0)
 
     try:
-        # 1. Android discovers iOS Host
+        # 1. Android discovers iOS Host (including difficultyTier, hostInBattle, Nate/Rosa gender & MMdl avatarGraphicId)
         client_sock.sendto(encode_lbc1(0x01, 0, 1, 0, 0, b""), ("127.0.0.1", host_port))
         data, addr = host_sock.recvfrom(2048)
         pkt = decode_lbc1(data)
         assert pkt["type"] == 0x01
 
-        reply_payload = struct.pack("<BBBBBBH8s20s4s", 1, 2, 30, 1, 1, 2, host_port, b"LB2IOS\x00\x00", b"iOSHost".ljust(20, b"\x00"), b"IREO")
+        reply_payload = struct.pack(
+            "<BBBBBBHBBBBH8s20s4s",
+            1, 2, 30, 1, 1, 2, host_port,
+            1, 0, 0, 1, 0x0007,
+            b"LB2IOS\x00\x00", b"iOSHost".ljust(20, b"\x00"), b"IREO",
+        )
         host_sock.sendto(encode_lbc1(0x02, 42, 1, 1, 0, reply_payload), addr)
 
         rep_data, _ = client_sock.recvfrom(2048)
@@ -242,22 +247,31 @@ def test_live_udp_ios_android_crossplay() -> None:
         plat, badges, cap, sync_on = struct.unpack_from("<BBBB", rep["payload"], 0)
         assert (plat, badges, cap, sync_on) == (1, 2, 30, 1)
 
-        # 2. Android sends Hello (Ahead player: 6 badges, cap 64) -> iOS Host accepts
-        hello = struct.pack("<BBHB3s4s8s20s", 2, 0x3F, 0, 64, b"\x00\x00\x00", b"IREO", b"\x00" * 8, b"AndroidGuest".ljust(20, b"\x00"))
+        # 2. Android sends Hello (Ahead player Rosa/Female gender=1, MMdl 0x0042) -> iOS Host accepts
+        hello = struct.pack(
+            "<BBHBBBBHH4s8s20s",
+            2, 0x3F, 0, 64, 1, 2, 0, 0x0042, 0,
+            b"IREO", b"\x00" * 8, b"AndroidGuest".ljust(20, b"\x00"),
+        )
         client_sock.sendto(encode_lbc1(0x03, 0, 2, 1, 1, hello), ("127.0.0.1", host_port))
         h_data, _ = host_sock.recvfrom(2048)
         assert decode_lbc1(h_data)["type"] == 0x03
 
-        welcome = struct.pack("<BBBBHBB Q 20s".replace(" ", ""), 1, 0, 0x03, 30, 0, 1, 1, 0xCAFEBABE12345678, b"iOSHost".ljust(20, b"\x00"))
+        welcome = struct.pack(
+            "<BBBBHBBBBBBHHQ20s",
+            1, 0, 0x03, 30, 0, 1, 1, 1, 0, 0, 1, 0x0007, 0,
+            0xCAFEBABE12345678, b"iOSHost".ljust(20, b"\x00"),
+        )
         host_sock.sendto(encode_lbc1(0x04, 42, 2, 2, 1, welcome), addr)
         w_data, _ = client_sock.recvfrom(2048)
         w_pkt = decode_lbc1(w_data)
         assert w_pkt["type"] == 0x04 and w_pkt["session_id"] == 42
 
-        # 3. Overworld 30Hz state + Wild Phenomenon sync + Co-op Battle Turn Lockstep
-        ow = struct.pack("<HhhhBBBBHBB", 145, 22, 18, 0, 2, 1, 1, 6, 497, 64, 0)
+        # 3. Overworld 30Hz state (including exact Nate/Rosa gender + MMdl graphicId) + Wild Sync + Battle Turn
+        ow = struct.pack("<HhhhBBBBHBBBBH", 145, 22, 18, 0, 2, 1, 1, 6, 497, 64, 0, 1, 2, 0x0042)
         client_sock.sendto(encode_lbc1(0x10, 42, 3, 2, 0, ow), ("127.0.0.1", host_port))
-        assert decode_lbc1(host_sock.recvfrom(2048)[0])["type"] == 0x10
+        ow_rx = decode_lbc1(host_sock.recvfrom(2048)[0])
+        assert ow_rx["type"] == 0x10 and struct.unpack_from("<BBH", ow_rx["payload"], 16) == (1, 2, 0x0042)
 
         wild = struct.pack("<HBBhhQHBBI", 145, 1, 1, 24, 19, 0xAABBCCDDEEFF0011, 531, 15, 0, 0xDEADBEEF)
         host_sock.sendto(encode_lbc1(0x12, 42, 3, 3, 1, wild), addr)

@@ -268,8 +268,9 @@ u64 GetUSCount() {
 
 void WriteNDSSave(const u8* /*savedata*/, u32 /*savelen*/, u32 /*writeoffset*/, u32 /*writelen*/, void* userdata) {
     if (userdata) {
+        // Mark dirty for debounced flush (~1.5s) instead of synchronously rewriting 512 KB on every 256-byte SPI page!
         auto* bridge = static_cast<legend::MelonDSiOSBridge*>(userdata);
-        bridge->FlushBatterySave();
+        bridge->NotifySaveWritten();
     }
 }
 

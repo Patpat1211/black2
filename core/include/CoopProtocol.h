@@ -39,6 +39,22 @@ enum class PlatformKind : uint8_t {
     Desktop = 3,
 };
 
+enum class CoopSessionPhase : uint8_t {
+    Offline = 0,
+    HostingWaiting = 1,
+    Connecting = 2,
+    ConnectedStandbyHostInBattle = 3, // Joined while Host is mid-battle/cutscene; syncs immediately when battle ends
+    ConnectedOverworldSync = 4,
+    InCoopBattle = 5,
+    InBattleAiFailover = 6,           // Partner left/dropped mid-battle -> local Partner AI controls their 3 mons cleanly
+};
+
+enum class CoopBattleControlMode : uint8_t {
+    None = 0,
+    LivePartnerLockstep = 1,
+    AiPartnerFailover = 2,
+};
+
 enum CoopPacketFlags : uint16_t {
     kFlagNone = 0x0000,
     kFlagReliable = 0x0001,
@@ -59,6 +75,22 @@ struct PacketHeader {
     uint32_t crc32;       // CRC32 over header (with crc32=0) + payload
 };
 
+struct CoopBattleMonSlot {
+    uint16_t species;
+    uint8_t level;
+    uint8_t genderAndForm;     // bit0: gender, bits1..7: form
+    uint16_t heldItem;
+    uint16_t ability;
+    uint16_t moves[4];
+    uint16_t currentHp;
+    uint16_t maxHp;
+    uint16_t atk;
+    uint16_t def;
+    uint16_t spe;
+    uint16_t spa;
+    uint16_t spd;
+};
+
 struct DiscoverReplyPayload {
     uint8_t platform;          // PlatformKind
     uint8_t badgeCount;
@@ -67,6 +99,11 @@ struct DiscoverReplyPayload {
     uint8_t playerCount;
     uint8_t maxPlayers;
     uint16_t hostUdpPort;
+    uint8_t difficultyTier;    // CoopDifficultyTier
+    uint8_t hostInBattle;      // 1 if Host is currently mid-battle
+    uint8_t hostTrainerGender; // 0=Nate, 1=Rosa
+    uint8_t hostAvatarClass;
+    uint16_t hostAvatarGraphicId;
     char roomCode[8];          // 6 chars + NUL padding
     char hostTrainerName[20];  // UTF-8 NUL-terminated
     char romGameCode[4];       // "IREO"
@@ -77,7 +114,11 @@ struct HelloPayload {
     uint8_t badgeMask;
     uint16_t config0;
     uint8_t personalLevelCap;
-    uint8_t reserved[3];
+    uint8_t trainerGender;     // 0=Nate (Nam), 1=Rosa (Nu)
+    uint8_t trainerAvatarClass;
+    uint8_t isReconnect;       // 1 if reconnecting within 30s grace window
+    uint16_t avatarGraphicId;  // Exact native ROM MMdl objCode
+    uint16_t reserved;
     char romGameCode[4];
     uint8_t romSha256Prefix[8];
     char trainerName[20];
@@ -91,6 +132,12 @@ struct WelcomePayload {
     uint16_t hostConfig0;
     uint8_t levelSyncEnabled;
     uint8_t wildSyncEnabled;
+    uint8_t difficultyTier;    // CoopDifficultyTier
+    uint8_t hostInBattle;      // 1 = Guest joins in Standby until Host's current battle ends
+    uint8_t hostTrainerGender; // 0=Nate, 1=Rosa
+    uint8_t hostAvatarClass;
+    uint16_t hostAvatarGraphicId;
+    uint16_t reserved;
     uint64_t initialWorldLcgSeed;
     char hostTrainerName[20];
 };
@@ -102,11 +149,14 @@ struct OverworldStatePayload {
     int16_t z;
     uint8_t dir;
     uint8_t moveAnim;
-    uint8_t movementMode;
+    uint8_t movementMode;      // 0=walk, 1=run, 2=bike, 3=surf, 4=fish
     uint8_t badgeCount;
     uint16_t leadSpecies;
     uint8_t personalLevelCap;
     uint8_t inBattle;
+    uint8_t trainerGender;     // Exact chosen character (0=Nate, 1=Rosa)
+    uint8_t trainerAvatarClass;
+    uint16_t avatarGraphicId;  // Exact native ROM MMdl sprite ID (never fake UI overlay!)
 };
 
 struct EventDeltaPayload {
@@ -134,8 +184,23 @@ struct BattleInvitePayload {
     uint8_t effectiveLevelCap;
     uint16_t mapId;
     uint16_t trainerOrSpeciesId;
-    uint16_t reserved;
+    uint8_t difficultyTier;    // CoopDifficultyTier
+    uint8_t maxPartyPerPlayer; // Always 3 (3+3=6)
     uint64_t initialBattleSeed;
+    uint8_t senderPartyCount;  // 1..3
+    uint8_t senderTrainerGender;
+    uint8_t senderAvatarClass;
+    uint8_t reserved;
+    CoopBattleMonSlot senderParty[RomConstants::kMaxCoopPartyPerPlayer];
+};
+
+struct BattleJoinPayload {
+    uint8_t accepted;          // 1 = joined 3+3 multi battle
+    uint8_t joinerPartyCount;  // 1..3
+    uint8_t joinerTrainerGender;
+    uint8_t joinerAvatarClass;
+    uint64_t echoedBattleSeed;
+    CoopBattleMonSlot joinerParty[RomConstants::kMaxCoopPartyPerPlayer];
 };
 
 struct BattleTurnLockstepPayload {

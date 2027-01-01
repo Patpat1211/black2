@@ -31,6 +31,23 @@ Java_me_magnum_melonds_legend_LegendCoopClient_nativeInit(JNIEnv* env, jobject /
     }
 }
 
+JNIEXPORT void JNICALL
+Java_me_magnum_melonds_legend_LegendCoopClient_nativeSetCharacterProfile(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jint trainerGender,
+    jint avatarGraphicId,
+    jint trainerAvatarClass
+) {
+    if (gAndroidCoopBridge) {
+        gAndroidCoopBridge->SetLocalCharacterProfile(
+            static_cast<uint8_t>(trainerGender & 0xFF),
+            static_cast<uint16_t>(avatarGraphicId & 0xFFFF),
+            static_cast<uint8_t>(trainerAvatarClass & 0xFF)
+        );
+    }
+}
+
 JNIEXPORT jboolean JNICALL
 Java_me_magnum_melonds_legend_LegendCoopClient_nativeStartHost(
     JNIEnv* env,
@@ -38,15 +55,18 @@ Java_me_magnum_melonds_legend_LegendCoopClient_nativeStartHost(
     jint udpPort,
     jstring roomCode,
     jboolean enableLevelSync,
-    jboolean enableWildSync
+    jboolean enableWildSync,
+    jint difficultyTier
 ) {
     if (!gAndroidCoopBridge) return JNI_FALSE;
     const char* code = roomCode ? env->GetStringUTFChars(roomCode, nullptr) : "LB2000";
+    auto tier = static_cast<legend::CoopDifficultyTier>(difficultyTier >= 0 && difficultyTier <= 2 ? difficultyTier : 1);
     bool ok = gAndroidCoopBridge->StartHost(
         static_cast<uint16_t>(udpPort),
         code ? code : "LB2000",
         enableLevelSync == JNI_TRUE,
-        enableWildSync == JNI_TRUE
+        enableWildSync == JNI_TRUE,
+        tier
     );
     if (roomCode) env->ReleaseStringUTFChars(roomCode, code);
     return ok ? JNI_TRUE : JNI_FALSE;

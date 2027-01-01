@@ -15,11 +15,17 @@ class LegendCoopClient {
     }
 
     external fun nativeInit(trainerName: String)
+    external fun nativeSetCharacterProfile(
+        trainerGender: Int,
+        avatarGraphicId: Int,
+        trainerAvatarClass: Int = 0
+    )
     external fun nativeStartHost(
         udpPort: Int = DEFAULT_COOP_UDP_PORT,
         roomCode: String,
         enableLevelSync: Boolean = true,
-        enableWildSync: Boolean = true
+        enableWildSync: Boolean = true,
+        difficultyTier: Int = 1
     ): Boolean
 
     external fun nativeJoinRoom(

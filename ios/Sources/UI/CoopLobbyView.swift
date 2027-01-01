@@ -8,6 +8,7 @@ struct CoopLobbyView: View {
     @State private var roomCode: String = CoopLobbyView.generateRoomCode()
     @State private var enableLevelSync: Bool = true
     @State private var enableWildSync: Bool = true
+    @State private var difficultyTier: UInt8 = 1 // 0=ROM gốc, 1=Co-op Chuẩn 2P, 2=Legend Hard 2P
     @State private var manualHostIp: String = ""
     @State private var udpPort: UInt16 = 39452
     @State private var discoveredRooms: [LegendDiscoveredRoomObjC] = []
@@ -70,12 +71,18 @@ struct CoopLobbyView: View {
                         .font(.caption.monospaced())
                         .foregroundStyle(.mint)
                 }
+                Picker("Độ khó Co-op 2 người", selection: $difficultyTier) {
+                    Text("ROM Gốc").tag(UInt8(0))
+                    Text("Cân bằng 2P").tag(UInt8(1))
+                    Text("Legend Khó 2P").tag(UInt8(2))
+                }
+                .pickerStyle(.segmented)
                 Toggle("Co-op Battle Level Sync (cân bằng LvCap)", isOn: $enableLevelSync)
                 Toggle("Đồng bộ Pokémon hoang dã & Cỏ rung", isOn: $enableWildSync)
             }
 
-            Section("Bảo vệ người chơi trước & Level Cap") {
-                Text("Khi người chơi có tiến độ cao hơn vào phòng của bạn, cờ cốt truyện gốc của họ được bảo vệ bằng Shadow World Sandbox (không bao giờ mất Quest/LvCap khi thoát). Nếu bật Level Sync, Pokémon vượt trần của khách sẽ tạm hạ về đúng Level Cap của phòng trong trận đánh.")
+            Section("Luật chơi Co-op 2 người (3+3 & Chống treo trận)") {
+                Text("• Đội hình Gym/Boss/Trainer: mỗi người chỉ mang tối đa 3 Pokémon (3 + 3 = 6) đánh 2v2.\n• Nhân vật hiển thị đồng bộ theo đúng Nam (Nate) / Nữ (Rosa) & mã đồ họa MMdl gốc từ RAM.\n• Nếu 1 máy thoát/rớt mạng giữa trận, Partner AI lập tức tiếp quản 3 Pokémon của đồng đội cho đến hết trận (không kẹt màn hình, cho phép kết nối lại trong 30 giây).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -83,11 +90,13 @@ struct CoopLobbyView: View {
             Section {
                 Button {
                     appState.bridge.setLocalTrainerName(appState.trainerName)
+                    appState.syncLocalCharacterToBridge()
                     let ok = appState.bridge.startHost(
                         onPort: udpPort,
                         roomCode: roomCode,
                         enableLevelSync: enableLevelSync,
-                        enableWildSync: enableWildSync
+                        enableWildSync: enableWildSync,
+                        difficultyTier: difficultyTier
                     )
                     feedbackMessage = ok
                         ? "Đang mở phòng \(roomCode) trên UDP :\(udpPort). Máy iOS/Android cùng Wi-Fi hoặc Hotspot sẽ tự thấy phòng ngay!"
@@ -127,9 +136,9 @@ struct CoopLobbyView: View {
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("\(room.trainerName) [\(room.platformName)] · \(room.roomCode)")
+                                    Text("\(room.trainerName) (\(room.hostTrainerGender == 1 ? "Rosa" : "Nate")) [\(room.platformName)] · \(room.roomCode)")
                                         .font(.headline)
-                                    Text("Huy hiệu: \(room.badgeCount) · Host LvCap: \(room.hostLevelCap) · Ping: \(room.rttMs)ms")
+                                    Text("Huy hiệu: \(room.badgeCount) · LvCap: \(room.hostLevelCap) · \(room.hostInBattle ? "Đang đánh (vào chờ)" : "Sẵn sàng") · \(room.rttMs)ms")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -170,9 +179,10 @@ struct CoopLobbyView: View {
 
     private func joinHost(ip: String, port: UInt16) {
         appState.bridge.setLocalTrainerName(appState.trainerName)
+        appState.syncLocalCharacterToBridge()
         let ok = appState.bridge.joinRoom(atIp: ip, port: port, guestBadgeMask: 0, guestConfig0: 0)
         feedbackMessage = ok
-            ? "Đã gửi yêu cầu tham gia tới \(ip):\(port). Khiên bảo vệ Save người chơi trước đã kích hoạt."
+            ? "Đã gửi yêu cầu tham gia tới \(ip):\(port). Nếu Host đang đánh dở trận, bạn sẽ vào chế độ chờ tự đồng bộ ngay khi trận kết thúc."
             : "Không thể kết nối tới \(ip):\(port)."
         appState.refreshCoopHud()
     }

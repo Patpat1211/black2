@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(LEGEND_CORE_ONLY "Build only legend_coop_core without fetching upstream melonDS" OFF)
+option(LEGEND_BUILD_TESTS "Build C++ headless boot and 2P Co-op test runner" OFF)
 
 # Portable C++17 Co-op Engine shared identically by iOS (arm64) and Android NDK (arm64-v8a)
 add_library(legend_coop_core STATIC
@@ -51,4 +52,11 @@ if (NOT LEGEND_CORE_ONLY)
     target_compile_definitions(legend_melonds_bridge PUBLIC LEGEND_WITH_MELONDS=1)
     target_link_libraries(legend_melonds_bridge PUBLIC core)
     target_include_directories(legend_melonds_bridge PUBLIC ${melonds_SOURCE_DIR}/src)
+endif()
+
+if (LEGEND_BUILD_TESTS)
+    add_executable(headless_boot_and_coop_test
+        tests/headless_boot_and_coop_test.cpp
+    )
+    target_link_libraries(headless_boot_and_coop_test PRIVATE legend_melonds_bridge)
 endif()
