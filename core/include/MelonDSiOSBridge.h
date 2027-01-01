@@ -49,6 +49,7 @@ struct BootDiagnostics {
     uint32_t saveWriteNotifications = 0;
     uint32_t saveDiskFlushes = 0;
     uint16_t powerControl9 = 0;
+    uint32_t keyInputReg = 0x007F03FF;
     bool ndsRunning = false;
 };
 
@@ -119,6 +120,8 @@ private:
     bool enableThreaded3D_ = true;
     uint32_t frameCounter_ = 0;
     std::atomic<uint32_t> buttonMask_{0};
+    std::atomic<uint32_t> latchedPressMask_{0};
+    std::array<uint8_t, 12> minHoldFrames_{};
     std::atomic<int> fastForwardMultiplier_{1};
     std::string savePath_;
 

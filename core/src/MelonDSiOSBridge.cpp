@@ -266,6 +266,9 @@ bool MelonDSiOSBridge::LoadRom(const std::string& romPath, const std::string& sa
 
     std::fill(topFramebuffer_.begin(), topFramebuffer_.end(), 0xFF000000u);
     std::fill(bottomFramebuffer_.begin(), bottomFramebuffer_.end(), 0xFF000000u);
+    buttonMask_.store(0, std::memory_order_relaxed);
+    latchedPressMask_.store(0, std::memory_order_relaxed);
+    minHoldFrames_.fill(0);
     frameCounter_ = 0;
     romLoaded_.store(true, std::memory_order_release);
     return true;
@@ -296,11 +299,23 @@ void MelonDSiOSBridge::RunFrame() {
     }
 
     const int steps = std::clamp(fastForwardMultiplier_.load(std::memory_order_relaxed), 1, 3);
-    const uint32_t currentMask = buttonMask_.load(std::memory_order_relaxed);
     for (int i = 0; i < steps; ++i) {
+        const uint32_t newlyLatched = latchedPressMask_.exchange(0, std::memory_order_acq_rel);
+        for (int b = 0; b < 12; ++b) {
+            if ((newlyLatched & (1u << b)) != 0) {
+                minHoldFrames_[b] = std::max<uint8_t>(minHoldFrames_[b], 2);
+            }
+        }
+        uint32_t effectiveMask = buttonMask_.load(std::memory_order_acquire) & 0xFFFu;
+        for (int b = 0; b < 12; ++b) {
+            if (minHoldFrames_[b] > 0) {
+                effectiveMask |= (1u << b);
+                --minHoldFrames_[b];
+            }
+        }
 #ifdef LEGEND_WITH_MELONDS
         if (impl_->nds) {
-            impl_->nds->SetKeyMask(~currentMask);
+            impl_->nds->SetKeyMask((~effectiveMask) & 0xFFFu);
             impl_->nds->RunFrame();
             DrainAudioLocked();
         }
@@ -373,7 +388,12 @@ size_t MelonDSiOSBridge::ReadAudioSamples(int16_t* outInterleavedStereo, size_t 
 }
 
 void MelonDSiOSBridge::SetButtonMask(uint32_t pressedMask) {
-    buttonMask_.store(pressedMask, std::memory_order_relaxed);
+    const uint32_t clean = pressedMask & 0xFFFu;
+    const uint32_t prev = buttonMask_.exchange(clean, std::memory_order_acq_rel);
+    const uint32_t newlyPressed = clean & ~prev;
+    if (newlyPressed != 0) {
+        latchedPressMask_.fetch_or(newlyPressed, std::memory_order_acq_rel);
+    }
 }
 
 void MelonDSiOSBridge::TouchScreen(uint16_t x, uint16_t y) {
@@ -560,6 +580,7 @@ BootDiagnostics MelonDSiOSBridge::GetBootDiagnostics() const {
         diag.arm9Pc = impl_->nds->ARM9.R[15];
         diag.arm7Pc = impl_->nds->ARM7.R[15];
         diag.powerControl9 = impl_->nds->PowerControl9;
+        diag.keyInputReg = impl_->nds->KeyInput;
         diag.ndsRunning = romLoaded_.load(std::memory_order_acquire);
     }
 #endif

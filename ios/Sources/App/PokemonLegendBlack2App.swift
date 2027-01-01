@@ -4,23 +4,23 @@ import UIKit
 @main
 struct PokemonLegendBlack2App: App {
     @StateObject private var appState = LegendAppState()
+    @StateObject private var layoutStore = EmulatorLayoutStore()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            NavigationStack {
-                LauncherView()
-                    .environmentObject(appState)
-            }
-            .preferredColorScheme(.dark)
-            .onOpenURL { url in
-                appState.handleIncomingFile(url: url)
-            }
-            .onChange(of: scenePhase) { newPhase in
-                if newPhase == .inactive || newPhase == .background {
-                    _ = appState.bridge.flushBatterySave()
+            LauncherView()
+                .environmentObject(appState)
+                .environmentObject(layoutStore)
+                .preferredColorScheme(.dark)
+                .onOpenURL { url in
+                    appState.handleIncomingFile(url: url)
                 }
-            }
+                .onChange(of: scenePhase) { newPhase in
+                    if newPhase == .inactive || newPhase == .background {
+                        _ = appState.bridge.flushBatterySave()
+                    }
+                }
         }
     }
 }

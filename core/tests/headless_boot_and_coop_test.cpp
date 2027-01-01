@@ -238,10 +238,35 @@ int TestRealRomHeadlessBoot(const std::string& romPath, const std::string& dumpD
     ).count();
     std::cout << "[BOOT] LoadRom succeeded in " << loadMs << " ms\n";
 
+    // Sub-frame micro-tap & multi-touch chord verification against actual DS KeyInput hardware register!
+    // 1. Sub-frame micro-tap: press A+X+Up and immediately release before RunFrame() -> must stay active-low for 2 frames!
+    bridge.SetButtonMask(kBtnA | kBtnX | kBtnUp);
+    bridge.SetButtonMask(0);
+    bridge.RunFrame();
+    {
+        const auto d1 = bridge.GetBootDiagnostics();
+        assert((d1.keyInputReg & (1u << 0)) == 0);   // A active-low
+        assert((d1.keyInputReg & (1u << 6)) == 0);   // Up active-low
+        assert((d1.keyInputReg & (1u << 16)) == 0);  // X active-low (bit 16 in melonDS KeyInput)
+        assert((d1.keyInputReg & (1u << 1)) != 0);   // B released (high)
+    }
+    bridge.RunFrame();
+    {
+        const auto d2 = bridge.GetBootDiagnostics();
+        assert((d2.keyInputReg & (1u << 0)) == 0);   // Still held on 2nd VBlank frame!
+    }
+    bridge.RunFrame();
+    {
+        const auto d3 = bridge.GetBootDiagnostics();
+        assert((d3.keyInputReg & 0x3FFu) == 0x3FFu); // All 10 standard buttons released
+        assert(((d3.keyInputReg >> 16) & 0x3u) == 0x3u); // X and Y released
+    }
+    std::cout << "[PASS] C++ DS KeyInput 2-frame sub-frame tap latch & X/Y EXTKEYIN mapping verified!\n";
+
     bool passedWhiteScreen = false;
     uint32_t firstNonWhiteFrame = 0;
 
-    for (uint32_t f = 1; f <= 420; ++f) {
+    for (uint32_t f = 4; f <= 420; ++f) {
         // Lightly tap A around frame 240..250 in case ROM waits on copyright/intro
         if (f >= 240 && f <= 250) {
             bridge.SetButtonMask(kBtnA);

@@ -3,15 +3,32 @@ import UIKit
 
 struct DualScreenRendererRepresentable: UIViewRepresentable {
     let bridge: LegendCoreBridge
+    let topScreenFrame: CGRect
+    let bottomScreenFrame: CGRect
+    let pixelFilterNearest: Bool
+    let accentColor: UIColor
     let onFrameTick: () -> Void
 
     func makeUIView(context: Context) -> DualScreenHostView {
         let view = DualScreenHostView(bridge: bridge, onFrameTick: onFrameTick)
+        view.applyScreenFrames(
+            top: topScreenFrame,
+            bottom: bottomScreenFrame,
+            nearest: pixelFilterNearest,
+            accentColor: accentColor
+        )
         view.startDisplayLink()
         return view
     }
 
-    func updateUIView(_ uiView: DualScreenHostView, context: Context) {}
+    func updateUIView(_ uiView: DualScreenHostView, context: Context) {
+        uiView.applyScreenFrames(
+            top: topScreenFrame,
+            bottom: bottomScreenFrame,
+            nearest: pixelFilterNearest,
+            accentColor: accentColor
+        )
+    }
 
     static func dismantleUIView(_ uiView: DualScreenHostView, coordinator: ()) {
         uiView.stopDisplayLink()
@@ -42,28 +59,31 @@ final class DualScreenHostView: UIView {
     }
 
     private func setupViews() {
-        backgroundColor = .black
+        backgroundColor = .clear
+        isOpaque = false
         for iv in [topImageView, bottomImageView] {
-            iv.contentMode = .scaleAspectFit
-            iv.layer.magnificationFilter = .nearest
-            iv.layer.minificationFilter = .nearest
+            iv.contentMode = .scaleToFill // Frame is already exact 4:3 (256x192) -> 100% accurate stylus mapping!
+            iv.backgroundColor = .black
+            iv.layer.cornerRadius = 8
+            iv.layer.masksToBounds = true
+            iv.layer.borderWidth = 1.0
+            iv.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
             addSubview(iv)
         }
-        bottomImageView.isUserInteractionEnabled = true
+        bottomImageView.isUserInteractionEnabled = false
+        topImageView.isUserInteractionEnabled = false
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let isLandscape = bounds.width > bounds.height
-        if isLandscape {
-            let halfW = bounds.width * 0.5
-            topImageView.frame = CGRect(x: 0, y: 0, width: halfW, height: bounds.height)
-            bottomImageView.frame = CGRect(x: halfW, y: 0, width: halfW, height: bounds.height)
-        } else {
-            let halfH = bounds.height * 0.5
-            topImageView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: halfH)
-            bottomImageView.frame = CGRect(x: 0, y: halfH, width: bounds.width, height: halfH)
-        }
+    func applyScreenFrames(top: CGRect, bottom: CGRect, nearest: Bool, accentColor: UIColor) {
+        topImageView.frame = top
+        bottomImageView.frame = bottom
+        let filter: CALayerContentsFilter = nearest ? .nearest : .linear
+        topImageView.layer.magnificationFilter = filter
+        topImageView.layer.minificationFilter = filter
+        bottomImageView.layer.magnificationFilter = filter
+        bottomImageView.layer.minificationFilter = filter
+        topImageView.layer.borderColor = accentColor.withAlphaComponent(0.28).cgColor
+        bottomImageView.layer.borderColor = accentColor.withAlphaComponent(0.28).cgColor
     }
 
     func startDisplayLink() {
@@ -83,7 +103,6 @@ final class DualScreenHostView: UIView {
 
     @objc private func handleFrame() {
         guard bridge.isRunning() else { return }
-        // Drop display tick if previous frame is still emulating so main thread & touch UI never stall
         guard frameSemaphore.wait(timeout: .now()) == .success else { return }
 
         emuQueue.async { [weak self] in
@@ -129,7 +148,7 @@ final class DualScreenHostView: UIView {
         return UIImage(cgImage: cg)
     }
 
-    // Stylus Touch Screen Mapping on Bottom DS Screen (256x192)
+    // Pixel-exact DS Stylus Touch Screen Mapping on Bottom 256x192 Screen
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         forwardTouch(touches.first)
     }
@@ -149,7 +168,9 @@ final class DualScreenHostView: UIView {
     private func forwardTouch(_ touch: UITouch?) {
         guard let touch = touch else { return }
         let pt = touch.location(in: bottomImageView)
-        guard bottomImageView.bounds.contains(pt), bottomImageView.bounds.width > 0, bottomImageView.bounds.height > 0 else {
+        guard bottomImageView.bounds.contains(pt),
+              bottomImageView.bounds.width > 0,
+              bottomImageView.bounds.height > 0 else {
             return
         }
         let dsX = UInt16(max(0, min(255, Int((pt.x / bottomImageView.bounds.width) * 256.0))))
