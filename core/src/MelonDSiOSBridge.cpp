@@ -82,16 +82,45 @@ MelonDSiOSBridge::~MelonDSiOSBridge() {
 
 RomVerificationInfo MelonDSiOSBridge::InspectRomFile(const std::string& romPath) const {
     RomVerificationInfo info{};
-    std::ifstream file(romPath, std::ios::binary);
+    std::ifstream file(romPath, std::ios::binary | std::ios::ate);
     if (!file) {
         info.errorMessage = "Không thể mở file ROM (.nds).";
         return info;
     }
 
+    const std::streamsize rawSize = file.tellg();
+    if (rawSize < 512) {
+        info.errorMessage = "File ROM quá nhỏ hoặc không hợp lệ.";
+        return info;
+    }
+    file.seekg(0, std::ios::beg);
+
     uint8_t header[512] = {};
     file.read(reinterpret_cast<char*>(header), sizeof(header));
     if (file.gcount() < 256) {
-        info.errorMessage = "File ROM quá nhỏ hoặc không hợp lệ.";
+        info.errorMessage = "Không thể đọc phần đầu file ROM (.nds).";
+        return info;
+    }
+
+    // Detect common compressed archive headers so users get a clear Vietnamese hint
+    if ((header[0] == 'P' && header[1] == 'K' && header[2] == 0x03 && header[3] == 0x04) ||
+        (header[0] == 'R' && header[1] == 'a' && header[2] == 'r' && header[3] == '!') ||
+        (header[0] == '7' && header[1] == 'z' && header[2] == 0xBC && header[3] == 0xAF)) {
+        info.errorMessage = "File đang ở dạng nén (.zip/.rar/.7z). Hãy giải nén ra file .nds trong ứng dụng Tệp (Files) rồi chọn lại.";
+        return info;
+    }
+
+    if (rawSize < 512 * 1024) {
+        info.errorMessage = "File quá nhỏ, không phải file ROM Nintendo DS (.nds).";
+        return info;
+    }
+
+    uint32_t arm9Off = 0;
+    uint32_t arm9Size = 0;
+    std::memcpy(&arm9Off, header + 0x20, sizeof(uint32_t));
+    std::memcpy(&arm9Size, header + 0x2C, sizeof(uint32_t));
+    if (arm9Off < 0x4000u || arm9Size == 0 || static_cast<uint64_t>(arm9Off) + arm9Size > static_cast<uint64_t>(rawSize)) {
+        info.errorMessage = "Header file không phải ROM Nintendo DS (.nds) hợp lệ.";
         return info;
     }
 
@@ -104,16 +133,15 @@ RomVerificationInfo MelonDSiOSBridge::InspectRomFile(const std::string& romPath)
         (info.gameCode == RomConstants::kExpectedGameCode) &&
         (info.title.find("LEGEND") != std::string::npos);
 
-    uint32_t arm9Off = 0;
-    std::memcpy(&arm9Off, header + 0x20, sizeof(uint32_t));
-    file.seekg(static_cast<std::streamoff>(arm9Off + RomConstants::kArenaHiArm9FileOffset), std::ios::beg);
-    uint32_t arenaHi = 0;
-    file.read(reinterpret_cast<char*>(&arenaHi), sizeof(uint32_t));
-    info.hasArenaHiPatch = (arenaHi == RomConstants::kCoopMailboxRamAddr);
-    info.valid = (info.gameCode == RomConstants::kExpectedGameCode);
-    if (!info.valid) {
-        info.errorMessage = "ROM không phải mã IREO (Pokémon Black 2 USA / Legend Black 2).";
+    const uint64_t arenaPos = static_cast<uint64_t>(arm9Off) + RomConstants::kArenaHiArm9FileOffset;
+    if (arenaPos + 4 <= static_cast<uint64_t>(rawSize)) {
+        file.seekg(static_cast<std::streamoff>(arenaPos), std::ios::beg);
+        uint32_t arenaHi = 0;
+        file.read(reinterpret_cast<char*>(&arenaHi), sizeof(uint32_t));
+        info.hasArenaHiPatch = (arenaHi == RomConstants::kCoopMailboxRamAddr);
     }
+
+    info.valid = true;
     return info;
 }
 

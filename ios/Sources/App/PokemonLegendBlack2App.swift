@@ -33,6 +33,7 @@ final class LegendAppState: ObservableObject {
     @Published var romInfo: LegendRomInfoObjC?
     @Published var isPlaying: Bool = false
     @Published var isLoadingRom: Bool = false
+    @Published var isImportingRom: Bool = false
     @Published var trainerName: String = UIDevice.current.name
     @Published var selectedCharacterGender: UInt8 = 0 // 0 = Nate (Nam), 1 = Rosa (Nữ) — auto-synced from MyStatus RAM
     @Published var applyInMemoryCoopHook: Bool = false // OFF by default for 100% pure unmodified ROM boot
@@ -58,14 +59,14 @@ final class LegendAppState: ObservableObject {
 
     func handleIncomingFile(url: URL) {
         let ext = url.pathExtension.lowercased()
-        do {
-            if ext == "nds" {
-                try importRom(from: url)
-            } else if ext == "sav" {
+        if ext == "sav" || ext == "dsv" {
+            do {
                 try importSave(from: url)
+            } catch {
+                statusBanner = "Lỗi nhập Save: \(error.localizedDescription)"
             }
-        } catch {
-            statusBanner = "Lỗi nhập file: \(error.localizedDescription)"
+        } else {
+            importPickedRom(from: url, isTemporaryCopy: false) { _ in }
         }
     }
 
@@ -87,16 +88,128 @@ final class LegendAppState: ObservableObject {
     func importRom(from sourceURL: URL) throws {
         let accessed = sourceURL.startAccessingSecurityScopedResource()
         defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
+        let stagingURL = documentsDirectory.appendingPathComponent("legend_staging.nds")
+        if FileManager.default.fileExists(atPath: stagingURL.path) {
+            try FileManager.default.removeItem(at: stagingURL)
+        }
+        try FileManager.default.copyItem(at: sourceURL, to: stagingURL)
+        let info = bridge.inspectRom(atPath: stagingURL.path)
+        guard info.valid else {
+            try? FileManager.default.removeItem(at: stagingURL)
+            throw NSError(
+                domain: "LegendBlack2",
+                code: 400,
+                userInfo: [NSLocalizedDescriptionKey: info.errorMessage.isEmpty ? "File không phải ROM Nintendo DS (.nds) hợp lệ." : info.errorMessage]
+            )
+        }
         if FileManager.default.fileExists(atPath: romStorageURL.path) {
             try FileManager.default.removeItem(at: romStorageURL)
         }
-        try FileManager.default.copyItem(at: sourceURL, to: romStorageURL)
+        try FileManager.default.moveItem(at: stagingURL, to: romStorageURL)
         refreshStoredRom()
     }
 
-    func importSave(from sourceURL: URL) throws {
+    func importPickedRom(from sourceURL: URL, isTemporaryCopy: Bool, completion: @escaping (Result<Void, Error>) -> Void) {
+        let ext = sourceURL.pathExtension.lowercased()
+        if ["zip", "rar", "7z"].contains(ext) {
+            if isTemporaryCopy { try? FileManager.default.removeItem(at: sourceURL) }
+            let err = NSError(
+                domain: "LegendBlack2",
+                code: 400,
+                userInfo: [NSLocalizedDescriptionKey: "File đang ở dạng nén (.\(ext)). Hãy mở ứng dụng Tệp (Files), chạm để giải nén ra file .nds rồi chọn lại."]
+            )
+            statusBanner = err.localizedDescription
+            completion(.failure(err))
+            return
+        }
+        if ext == "sav" || ext == "dsv" {
+            if isTemporaryCopy { try? FileManager.default.removeItem(at: sourceURL) }
+            let err = NSError(
+                domain: "LegendBlack2",
+                code: 400,
+                userInfo: [NSLocalizedDescriptionKey: "Bạn vừa chọn file Save (.\(ext)). Hãy dùng nút \"Nhập Save\" trong mục Hồ Sơ & Save, còn ở đây hãy chọn file ROM (.nds)."]
+            )
+            statusBanner = err.localizedDescription
+            completion(.failure(err))
+            return
+        }
+
+        isImportingRom = true
+        statusBanner = "Đang nhập file ROM (.nds)..."
+        let destURL = romStorageURL
+        let stagingURL = documentsDirectory.appendingPathComponent("legend_staging.nds")
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let accessed = sourceURL.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { sourceURL.stopAccessingSecurityScopedResource() }
+                if isTemporaryCopy { try? FileManager.default.removeItem(at: sourceURL) }
+            }
+
+            do {
+                let fm = FileManager.default
+                if fm.fileExists(atPath: stagingURL.path) {
+                    try fm.removeItem(at: stagingURL)
+                }
+
+                if isTemporaryCopy {
+                    do {
+                        // O(1) instant APFS rename for 469 MB ROM inside app sandbox!
+                        try fm.moveItem(at: sourceURL, to: stagingURL)
+                    } catch {
+                        try fm.copyItem(at: sourceURL, to: stagingURL)
+                    }
+                } else {
+                    try fm.copyItem(at: sourceURL, to: stagingURL)
+                }
+
+                let info = self.bridge.inspectRom(atPath: stagingURL.path)
+                guard info.valid else {
+                    try? fm.removeItem(at: stagingURL)
+                    let msg = info.errorMessage.isEmpty ? "File không phải ROM Nintendo DS (.nds) hợp lệ." : info.errorMessage
+                    throw NSError(domain: "LegendBlack2", code: 400, userInfo: [NSLocalizedDescriptionKey: msg])
+                }
+
+                if fm.fileExists(atPath: destURL.path) {
+                    try fm.removeItem(at: destURL)
+                }
+                try fm.moveItem(at: stagingURL, to: destURL)
+
+                DispatchQueue.main.async {
+                    self.isImportingRom = false
+                    self.refreshStoredRom()
+                    completion(.success(()))
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: stagingURL)
+                DispatchQueue.main.async {
+                    self.isImportingRom = false
+                    self.statusBanner = "Lỗi nhập ROM: \(error.localizedDescription)"
+                    completion(.failure(error))
+                }
+            }
+        }
+    }
+
+    func importSave(from sourceURL: URL, isTemporaryCopy: Bool = false) throws {
         let accessed = sourceURL.startAccessingSecurityScopedResource()
-        defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
+        defer {
+            if accessed { sourceURL.stopAccessingSecurityScopedResource() }
+            if isTemporaryCopy { try? FileManager.default.removeItem(at: sourceURL) }
+        }
+        var data = try Data(contentsOf: sourceURL)
+        // Auto-trim DeSmuME .dsv 122-byte footer (524,410 -> 524,288 bytes)
+        if data.count == 524_410 {
+            data = data.prefix(524_288)
+        }
+        guard data.count >= 65_536 && data.count <= 1_048_576 else {
+            throw NSError(
+                domain: "LegendBlack2",
+                code: 400,
+                userInfo: [NSLocalizedDescriptionKey: "File Save không đúng dung lượng NDS (.sav 512 KB, file hiện tại \(data.count) bytes)."]
+            )
+        }
         if FileManager.default.fileExists(atPath: saveStorageURL.path) {
             let backupDir = documentsDirectory.appendingPathComponent("backups", isDirectory: true)
             try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
@@ -105,8 +218,8 @@ final class LegendAppState: ObservableObject {
             try FileManager.default.copyItem(at: saveStorageURL, to: backupURL)
             try FileManager.default.removeItem(at: saveStorageURL)
         }
-        try FileManager.default.copyItem(at: sourceURL, to: saveStorageURL)
-        statusBanner = "Đã nhập file save mới (bản cũ đã được sao lưu)."
+        try data.write(to: saveStorageURL, options: .atomic)
+        statusBanner = "Đã nhập file Save thành công (\(data.count / 1024) KB)."
     }
 
     func installBundledGym1Save(isRosa: Bool) throws {

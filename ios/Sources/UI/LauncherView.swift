@@ -1,16 +1,14 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct LauncherView: View {
     @EnvironmentObject var appState: LegendAppState
     @EnvironmentObject var layoutStore: EmulatorLayoutStore
 
-    @State private var showRomPicker = false
-    @State private var showSavePicker = false
     @State private var showCoopLobby = false
     @State private var showLayoutEditor = false
     @State private var showFilesAndProfile = false
     @State private var errorAlert: String?
+    @State private var sheetAlert: String?
 
     private var hasRom: Bool {
         appState.romInfo?.valid == true && appState.romURL != nil
@@ -26,7 +24,7 @@ struct LauncherView: View {
             let viewportH = max(proxy.size.height, 320)
             let isLandscape = viewportW > viewportH
 
-            Group {
+            ZStack {
                 if isLandscape {
                     let sidePad = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, 16)
                     let totalW = max(440, viewportW - sidePad * 2)
@@ -94,6 +92,7 @@ struct LauncherView: View {
                         endPoint: .bottom
                     )
                 }
+                .allowsHitTesting(false)
                 .ignoresSafeArea()
             }
             .fullScreenCover(isPresented: $appState.isPlaying) {
@@ -115,48 +114,52 @@ struct LauncherView: View {
             .sheet(isPresented: $showFilesAndProfile) {
                 romAndProfileSheet
             }
-            .fileImporter(
-                isPresented: $showRomPicker,
-                allowedContentTypes: [UTType.data],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first {
-                        do {
-                            try appState.importRom(from: url)
-                        } catch {
-                            errorAlert = "Lỗi nhập ROM: \(error.localizedDescription)"
-                        }
-                    }
-                case .failure(let err):
-                    errorAlert = err.localizedDescription
-                }
-            }
-            .fileImporter(
-                isPresented: $showSavePicker,
-                allowedContentTypes: [UTType.data],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first {
-                        do {
-                            try appState.importSave(from: url)
-                        } catch {
-                            errorAlert = "Lỗi nhập Save: \(error.localizedDescription)"
-                        }
-                    }
-                case .failure(let err):
-                    errorAlert = err.localizedDescription
-                }
-            }
             .alert("Thông báo", isPresented: Binding(get: { errorAlert != nil }, set: { if !$0 { errorAlert = nil } })) {
                 Button("Đóng", role: .cancel) {}
             } message: {
                 Text(errorAlert ?? "")
             }
         }
+    }
+
+    // MARK: - Native UIKit File Pickers (Zero SwiftUI .fileImporter conflicts!)
+
+    private func openRomFilePicker(fromSheet: Bool) {
+        NativeDocumentPicker.present(
+            onPick: { url in
+                appState.importPickedRom(from: url, isTemporaryCopy: true) { result in
+                    switch result {
+                    case .success:
+                        let msg = "Đã nạp ROM thành công: \(appState.romInfo?.title ?? "NDS") (\(appState.romInfo?.gameCode ?? "IREO"))."
+                        if fromSheet { sheetAlert = msg } else { errorAlert = msg }
+                    case .failure(let err):
+                        let msg = "Lỗi nhập ROM: \(err.localizedDescription)"
+                        if fromSheet { sheetAlert = msg } else { errorAlert = msg }
+                    }
+                }
+            },
+            onError: { msg in
+                if fromSheet { sheetAlert = msg } else { errorAlert = msg }
+            }
+        )
+    }
+
+    private func openSaveFilePicker(fromSheet: Bool) {
+        NativeDocumentPicker.present(
+            onPick: { url in
+                do {
+                    try appState.importSave(from: url, isTemporaryCopy: true)
+                    let msg = "Đã nhập file Save (.sav) thành công! Bấm Chơi Ngay và chọn Continue."
+                    if fromSheet { sheetAlert = msg } else { errorAlert = msg }
+                } catch {
+                    let msg = "Lỗi nhập Save: \(error.localizedDescription)"
+                    if fromSheet { sheetAlert = msg } else { errorAlert = msg }
+                }
+            },
+            onError: { msg in
+                if fromSheet { sheetAlert = msg } else { errorAlert = msg }
+            }
+        )
     }
 
     // MARK: - Cinematic Official Artwork Hero Card
@@ -172,6 +175,7 @@ struct LauncherView: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
+            .allowsHitTesting(false)
 
             // Top floating status chips
             VStack {
@@ -192,7 +196,7 @@ struct LauncherView: View {
                     Spacer(minLength: 4)
 
                     Button {
-                        showRomPicker = true
+                        openRomFilePicker(fromSheet: false)
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: hasRom ? "arrow.triangle.2.circlepath" : "plus.circle.fill")
@@ -202,11 +206,14 @@ struct LauncherView: View {
                                 .lineLimit(1)
                         }
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
                         .background(.ultraThinMaterial, in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.26), lineWidth: 1))
+                        .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
+                    .disabled(appState.isImportingRom || appState.isLoadingRom)
                 }
                 .padding(14)
                 Spacer()
@@ -241,6 +248,7 @@ struct LauncherView: View {
                 Spacer(minLength: 0)
             }
             .padding(14)
+            .allowsHitTesting(false)
         }
         .background {
             Image(layoutStore.skin.heroImageName)
@@ -248,6 +256,7 @@ struct LauncherView: View {
                 .scaledToFill()
                 .frame(width: width, height: height)
                 .clipped()
+                .allowsHitTesting(false)
         }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
@@ -261,6 +270,7 @@ struct LauncherView: View {
                     ),
                     lineWidth: 1.2
                 )
+                .allowsHitTesting(false)
         )
         .shadow(color: .black.opacity(0.55), radius: 20, y: 10)
     }
@@ -272,11 +282,16 @@ struct LauncherView: View {
             if hasRom {
                 appState.launchGame()
             } else {
-                showRomPicker = true
+                openRomFilePicker(fromSheet: false)
             }
         } label: {
             HStack(spacing: 10) {
-                if appState.isLoadingRom {
+                if appState.isImportingRom {
+                    ProgressView()
+                        .tint(.black)
+                    Text("ĐANG NHẬP FILE ROM...")
+                        .font(.headline.weight(.black))
+                } else if appState.isLoadingRom {
                     ProgressView()
                         .tint(.black)
                     Text("ĐANG NẠP GAME...")
@@ -304,9 +319,11 @@ struct LauncherView: View {
                 ),
                 in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .shadow(color: layoutStore.skin.accent.opacity(0.38), radius: 16, y: 8)
         }
-        .disabled(appState.isLoadingRom)
+        .buttonStyle(.plain)
+        .disabled(appState.isLoadingRom || appState.isImportingRom)
     }
 
     // MARK: - 3 Clean Equal Action Tiles (Zero Clutter!)
@@ -494,21 +511,30 @@ struct LauncherView: View {
                                     .font(.subheadline.bold())
 
                                 Button {
-                                    showFilesAndProfile = false
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { showRomPicker = true }
+                                    openRomFilePicker(fromSheet: true)
                                 } label: {
-                                    Label(hasRom ? "Đổi file ROM (.nds) khác" : "Chọn file ROM (.nds)", systemImage: "opticaldisc.fill")
-                                        .font(.subheadline.bold())
-                                        .foregroundStyle(.black)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 12)
-                                        .background(layoutStore.skin.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    HStack(spacing: 8) {
+                                        if appState.isImportingRom {
+                                            ProgressView().tint(.black)
+                                            Text("Đang nhập file ROM...")
+                                                .font(.subheadline.bold())
+                                        } else {
+                                            Label(hasRom ? "Đổi file ROM (.nds) khác" : "Chọn file ROM (.nds)", systemImage: "opticaldisc.fill")
+                                                .font(.subheadline.bold())
+                                        }
+                                    }
+                                    .foregroundStyle(.black)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(layoutStore.skin.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
+                                .buttonStyle(.plain)
+                                .disabled(appState.isImportingRom)
 
                                 HStack(spacing: 10) {
                                     Button {
-                                        showFilesAndProfile = false
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { showSavePicker = true }
+                                        openSaveFilePicker(fromSheet: true)
                                     } label: {
                                         Label("Nhập Save", systemImage: "square.and.arrow.down")
                                             .font(.caption.bold())
@@ -516,7 +542,9 @@ struct LauncherView: View {
                                             .frame(maxWidth: .infinity)
                                             .padding(.vertical, 11)
                                             .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     }
+                                    .buttonStyle(.plain)
 
                                     if hasSave {
                                         ShareLink(item: appState.saveStorageURL) {
@@ -544,9 +572,9 @@ struct LauncherView: View {
                                     Button {
                                         do {
                                             try appState.installBundledGym1Save(isRosa: false)
-                                            errorAlert = "Đã nạp Save 1 (Nate · Oshawott, Riolu, Growlithe) ngay trước cửa Gym 1!"
+                                            sheetAlert = "Đã nạp Save 1 (Nate · Oshawott, Riolu, Growlithe) ngay trước cửa Gym 1!"
                                         } catch {
-                                            errorAlert = "Lỗi nạp Save 1: \(error.localizedDescription)"
+                                            sheetAlert = "Lỗi nạp Save 1: \(error.localizedDescription)"
                                         }
                                     } label: {
                                         VStack(spacing: 3) {
@@ -566,9 +594,9 @@ struct LauncherView: View {
                                     Button {
                                         do {
                                             try appState.installBundledGym1Save(isRosa: true)
-                                            errorAlert = "Đã nạp Save 2 (Rosa · Tepig, Mareep, Magnemite) ngay trước cửa Gym 1!"
+                                            sheetAlert = "Đã nạp Save 2 (Rosa · Tepig, Mareep, Magnemite) ngay trước cửa Gym 1!"
                                         } catch {
-                                            errorAlert = "Lỗi nạp Save 2: \(error.localizedDescription)"
+                                            sheetAlert = "Lỗi nạp Save 2: \(error.localizedDescription)"
                                         }
                                     } label: {
                                         VStack(spacing: 3) {
@@ -605,6 +633,11 @@ struct LauncherView: View {
                         .font(.headline)
                         .foregroundStyle(layoutStore.skin.accent)
                 }
+            }
+            .alert("Thông báo", isPresented: Binding(get: { sheetAlert != nil }, set: { if !$0 { sheetAlert = nil } })) {
+                Button("Đóng", role: .cancel) {}
+            } message: {
+                Text(sheetAlert ?? "")
             }
         }
     }
