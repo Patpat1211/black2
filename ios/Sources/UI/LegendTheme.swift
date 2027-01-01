@@ -212,26 +212,30 @@ struct LegendBackdropView: View {
     let skin: ConsoleSkinTheme
 
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [skin.bgTop, skin.bgBottom],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
+        GeometryReader { geo in
+            ZStack {
+                LinearGradient(
+                    colors: [skin.bgTop, skin.bgBottom],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
 
-            Circle()
-                .fill(skin.accent.opacity(0.14))
-                .frame(width: 320, height: 320)
-                .blur(radius: 95)
-                .offset(x: -120, y: -200)
+                Circle()
+                    .fill(skin.accent.opacity(0.14))
+                    .frame(width: min(320, geo.size.width * 0.85), height: min(320, geo.size.width * 0.85))
+                    .blur(radius: 95)
+                    .offset(x: -geo.size.width * 0.30, y: -geo.size.height * 0.24)
 
-            Circle()
-                .fill(skin.secondaryAccent.opacity(0.12))
-                .frame(width: 300, height: 300)
-                .blur(radius: 100)
-                .offset(x: 140, y: 240)
+                Circle()
+                    .fill(skin.secondaryAccent.opacity(0.12))
+                    .frame(width: min(300, geo.size.width * 0.80), height: min(300, geo.size.width * 0.80))
+                    .blur(radius: 100)
+                    .offset(x: geo.size.width * 0.32, y: geo.size.height * 0.26)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
+        .ignoresSafeArea()
     }
 }
 

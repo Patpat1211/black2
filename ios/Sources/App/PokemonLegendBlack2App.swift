@@ -1,3 +1,4 @@
+import Compression
 import SwiftUI
 import UIKit
 
@@ -106,6 +107,60 @@ final class LegendAppState: ObservableObject {
         }
         try FileManager.default.copyItem(at: sourceURL, to: saveStorageURL)
         statusBanner = "Đã nhập file save mới (bản cũ đã được sao lưu)."
+    }
+
+    func installBundledGym1Save(isRosa: Bool) throws {
+        let resourceName = isRosa ? "Save2_Gym1_Rosa" : "Save1_Gym1_Nate"
+        guard let url = Bundle.main.url(forResource: resourceName, withExtension: "deflate") else {
+            throw NSError(
+                domain: "LegendBlack2",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy gói save \(resourceName).deflate trong ứng dụng."]
+            )
+        }
+        let compressed = try Data(contentsOf: url)
+        let expectedSize = 524_288
+        var decoded = Data(count: expectedSize)
+        let decodedCount: Int = compressed.withUnsafeBytes { srcRaw in
+            decoded.withUnsafeMutableBytes { dstRaw in
+                guard let srcPtr = srcRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                      let dstPtr = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                    return 0
+                }
+                return compression_decode_buffer(
+                    dstPtr,
+                    expectedSize,
+                    srcPtr,
+                    compressed.count,
+                    nil,
+                    COMPRESSION_ZLIB
+                )
+            }
+        }
+        guard decodedCount == expectedSize else {
+            throw NSError(
+                domain: "LegendBlack2",
+                code: 500,
+                userInfo: [NSLocalizedDescriptionKey: "Giải nén file save thất bại (\(decodedCount)/\(expectedSize) bytes)."]
+            )
+        }
+
+        if FileManager.default.fileExists(atPath: saveStorageURL.path) {
+            let backupDir = documentsDirectory.appendingPathComponent("backups", isDirectory: true)
+            try FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
+            let stamp = Int(Date().timeIntervalSince1970)
+            let backupURL = backupDir.appendingPathComponent("legend-\(stamp).sav.bak")
+            try FileManager.default.copyItem(at: saveStorageURL, to: backupURL)
+            try FileManager.default.removeItem(at: saveStorageURL)
+        }
+
+        try decoded.write(to: saveStorageURL, options: .atomic)
+        trainerName = isRosa ? "Rosa" : "Nate"
+        selectedCharacterGender = isRosa ? 1 : 0
+        syncLocalCharacterToBridge()
+        statusBanner = isRosa
+            ? "Đã nạp Save 2 (Rosa · Tepig, Mareep, Magnemite) trước cửa Gym 1."
+            : "Đã nạp Save 1 (Nate · Oshawott, Riolu, Growlithe) trước cửa Gym 1."
     }
 
     func syncLocalCharacterToBridge() {

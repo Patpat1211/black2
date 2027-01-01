@@ -22,62 +22,79 @@ struct LauncherView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let isLandscape = proxy.size.width > proxy.size.height
-            let hPad = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, isLandscape ? 20 : 16)
+            let viewportW = max(proxy.size.width, 320)
+            let viewportH = max(proxy.size.height, 320)
+            let isLandscape = viewportW > viewportH
 
-            ZStack {
-                // Full-bleed darkened artwork backdrop matching selected theme
-                Image(layoutStore.skin.heroImageName)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .clipped()
-                    .blur(radius: 32)
-                    .overlay(
-                        LinearGradient(
-                            colors: [
-                                layoutStore.skin.bgTop.opacity(0.84),
-                                layoutStore.skin.bgBottom.opacity(0.94),
-                                Color.black.opacity(0.96),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .ignoresSafeArea()
-
+            Group {
                 if isLandscape {
-                    // Balanced 50/50 Landscape Console Game Hub (Switch / PS5 style!)
-                    HStack(spacing: 18) {
-                        heroPosterCard(height: max(220, proxy.size.height - 28), isLandscape: true)
-                            .frame(maxWidth: .infinity)
+                    let sidePad = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, 16)
+                    let totalW = max(440, viewportW - sidePad * 2)
+                    let colGap: CGFloat = 16
+                    let leftW = floor((totalW - colGap) * 0.46)
+                    let rightW = floor(totalW - colGap - leftW)
+                    let heroH = max(190, viewportH - 24)
+
+                    HStack(alignment: .center, spacing: colGap) {
+                        heroPosterCard(width: leftW, height: heroH, isLandscape: true)
 
                         ScrollView(showsIndicators: false) {
-                            VStack(spacing: 14) {
+                            VStack(spacing: 12) {
                                 playPrimaryButton
                                 consoleActionDock
                                 quickStyleStrip
                             }
+                            .frame(width: rightW)
                             .padding(.vertical, 8)
                         }
-                        .frame(maxWidth: .infinity)
+                        .frame(width: rightW)
                     }
-                    .padding(.horizontal, hPad)
+                    .frame(width: totalW)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.vertical, 10)
                 } else {
-                    // Ultra-clean Portrait Game Hub (Zero form clutter!)
+                    let safeW = max(280, viewportW - proxy.safeAreaInsets.leading - proxy.safeAreaInsets.trailing)
+                    let hPad: CGFloat = min(18, max(14, round(safeW * 0.042)))
+                    let cardWidth = min(540, max(252, floor(safeW - hPad * 2)))
+                    let heroHeight = min(max(round(viewportH * 0.33), 205), 292)
+
                     ScrollView(showsIndicators: false) {
-                        VStack(spacing: 18) {
-                            heroPosterCard(height: min(max(proxy.size.height * 0.43, 300), 390), isLandscape: false)
+                        VStack(spacing: 14) {
+                            heroPosterCard(width: cardWidth, height: heroHeight, isLandscape: false)
                             playPrimaryButton
                             consoleActionDock
                             quickStyleStrip
                         }
-                        .padding(.horizontal, hPad)
+                        .frame(width: cardWidth)
+                        .frame(maxWidth: .infinity)
                         .padding(.top, 10)
-                        .padding(.bottom, 28)
+                        .padding(.bottom, 24)
                     }
+                    .frame(width: viewportW, height: viewportH)
                 }
+            }
+            .frame(width: viewportW, height: viewportH)
+            .background {
+                ZStack {
+                    Image(layoutStore.skin.heroImageName)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: viewportW + 80, height: viewportH + 80)
+                        .blur(radius: 28)
+                        .frame(width: viewportW, height: viewportH)
+                        .clipped()
+
+                    LinearGradient(
+                        colors: [
+                            layoutStore.skin.bgTop.opacity(0.84),
+                            layoutStore.skin.bgBottom.opacity(0.94),
+                            Color.black.opacity(0.96),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+                .ignoresSafeArea()
             }
             .fullScreenCover(isPresented: $appState.isPlaying) {
                 EmulatorContainerView()
@@ -144,18 +161,11 @@ struct LauncherView: View {
 
     // MARK: - Cinematic Official Artwork Hero Card
 
-    private func heroPosterCard(height: CGFloat, isLandscape: Bool) -> some View {
+    private func heroPosterCard(width: CGFloat, height: CGFloat, isLandscape: Bool) -> some View {
         ZStack(alignment: .bottomLeading) {
-            Image(layoutStore.skin.heroImageName)
-                .resizable()
-                .scaledToFill()
-                .frame(maxWidth: .infinity)
-                .frame(height: height)
-                .clipped()
-
             LinearGradient(
                 colors: [
-                    Color.black.opacity(0.08),
+                    Color.black.opacity(0.10),
                     Color.black.opacity(0.32),
                     Color.black.opacity(0.92),
                 ],
@@ -165,7 +175,7 @@ struct LauncherView: View {
 
             // Top floating status chips
             VStack {
-                HStack {
+                HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(hasRom ? Color.green : Color.orange)
@@ -173,12 +183,13 @@ struct LauncherView: View {
                         Text(hasRom ? "SẴN SÀNG · 60 FPS" : "CHƯA CÓ ROM")
                             .font(.system(size: 10, weight: .black, design: .monospaced))
                             .foregroundStyle(.white)
+                            .lineLimit(1)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(.ultraThinMaterial, in: Capsule())
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
                     Button {
                         showRomPicker = true
@@ -188,6 +199,7 @@ struct LauncherView: View {
                                 .font(.caption2.bold())
                             Text(hasRom ? "Đổi ROM" : "Chọn ROM")
                                 .font(.caption2.bold())
+                                .lineLimit(1)
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 11)
@@ -201,23 +213,24 @@ struct LauncherView: View {
             }
 
             // Bottom official game cover badge & clean metadata
-            HStack(alignment: .bottom, spacing: 14) {
+            HStack(alignment: .bottom, spacing: 12) {
                 Image("LegendLogo")
                     .resizable()
                     .scaledToFill()
-                    .frame(width: isLandscape ? 60 : 72, height: isLandscape ? 60 : 72)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .frame(width: isLandscape ? 54 : 64, height: isLandscape ? 54 : 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
                             .strokeBorder(layoutStore.skin.accent.opacity(0.75), lineWidth: 1.5)
                     )
                     .shadow(color: .black.opacity(0.6), radius: 10, y: 4)
 
                 VStack(alignment: .leading, spacing: 5) {
                     Text("POKÉMON LEGEND BLACK 2")
-                        .font(.system(size: isLandscape ? 17 : 20, weight: .black, design: .rounded))
+                        .font(.system(size: isLandscape ? 15 : 18, weight: .black, design: .rounded))
                         .foregroundStyle(.white)
                         .lineLimit(2)
+                        .minimumScaleFactor(0.82)
 
                     HStack(spacing: 6) {
                         metaBadge(hasRom ? (appState.romInfo?.gameCode ?? "IREO") : "NDS", tint: layoutStore.skin.accent)
@@ -227,12 +240,19 @@ struct LauncherView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(16)
+            .padding(14)
         }
-        .frame(height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .background {
+            Image(layoutStore.skin.heroImageName)
+                .resizable()
+                .scaledToFill()
+                .frame(width: width, height: height)
+                .clipped()
+        }
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
                         colors: [Color.white.opacity(0.28), layoutStore.skin.accent.opacity(0.38), Color.white.opacity(0.06)],
@@ -242,7 +262,7 @@ struct LauncherView: View {
                     lineWidth: 1.2
                 )
         )
-        .shadow(color: .black.opacity(0.55), radius: 22, y: 12)
+        .shadow(color: .black.opacity(0.55), radius: 20, y: 10)
     }
 
     // MARK: - Bold Primary Play Button
@@ -507,6 +527,62 @@ struct LauncherView: View {
                                                 .padding(.vertical, 11)
                                                 .background(layoutStore.skin.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        LegendGlassCard(skin: layoutStore.skin) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Nạp nhanh Save Test Gym 1 (Trước cửa Gym · 3 Pokémon)")
+                                    .font(.subheadline.bold())
+                                Text("Đứng sẵn trước cửa Gym 1 Aspertia City, đủ tiến độ đánh Cheren, 2 máy chọn 2 Save khác nhau để test Co-op 3+3 ngay!")
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.72))
+
+                                HStack(spacing: 10) {
+                                    Button {
+                                        do {
+                                            try appState.installBundledGym1Save(isRosa: false)
+                                            errorAlert = "Đã nạp Save 1 (Nate · Oshawott, Riolu, Growlithe) ngay trước cửa Gym 1!"
+                                        } catch {
+                                            errorAlert = "Lỗi nạp Save 1: \(error.localizedDescription)"
+                                        }
+                                    } label: {
+                                        VStack(spacing: 3) {
+                                            Text("Save 1 · Nate")
+                                                .font(.caption.bold())
+                                            Text("Oshawott · Riolu · Growlithe")
+                                                .font(.system(size: 9, weight: .medium))
+                                                .lineLimit(1)
+                                        }
+                                        .foregroundStyle(.black)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .padding(.horizontal, 6)
+                                        .background(Color.cyan, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    }
+
+                                    Button {
+                                        do {
+                                            try appState.installBundledGym1Save(isRosa: true)
+                                            errorAlert = "Đã nạp Save 2 (Rosa · Tepig, Mareep, Magnemite) ngay trước cửa Gym 1!"
+                                        } catch {
+                                            errorAlert = "Lỗi nạp Save 2: \(error.localizedDescription)"
+                                        }
+                                    } label: {
+                                        VStack(spacing: 3) {
+                                            Text("Save 2 · Rosa")
+                                                .font(.caption.bold())
+                                            Text("Tepig · Mareep · Magnemite")
+                                                .font(.system(size: 9, weight: .medium))
+                                                .lineLimit(1)
+                                        }
+                                        .foregroundStyle(.black)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .padding(.horizontal, 6)
+                                        .background(Color.pink.opacity(0.88), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     }
                                 }
                             }
