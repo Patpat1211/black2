@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace legend {
@@ -48,6 +49,9 @@ struct RomConstants {
     static constexpr uint32_t kOv12AddMmdlSig = 0x2300B508;
     static constexpr uint32_t kOv12DeleteMmdlAddr = 0x02166940;
     static constexpr uint32_t kOv12SetDirAddr = 0x0216708C;
+    static constexpr uint32_t kOv12SetDrawStatusAddr = 0x021670F4;
+    static constexpr uint32_t kOv12SetPosAddr = 0x02167BCC;
+    static constexpr uint32_t kArm9ZoneDataGetMatrixIdAddr = 0x02018894;
     static constexpr uint16_t kPartnerMmdlObjId = 0x00FE; // Reserved Co-op Partner objId (0xFF=Player, 0xDF=Follower)
 
     // Custom Legend Black 2 overlays
@@ -232,10 +236,52 @@ struct CoopRamMailbox {
     uint8_t battleLevelSyncCap;    // +0xB5
     uint8_t maxPartyPerPlayer;     // +0xB6
     uint8_t enemyDoubleAiFlags;    // +0xB7
+
+    // Universal Seamless Matrix Telemetry (v4: works across all 600+ maps & seamless Unova borders!)
+    uint16_t localMatrixId;        // +0xB8 (written by ARM9 via ZoneData_GetMatrixID)
+    uint16_t partnerMatrixId;      // +0xBA (written by emulator from partner OverworldState)
+    uint32_t reservedBC;           // +0xBC
+
+    // Native Gen 5 Battle Lockstep & Multi-Battle / PvP Control Block (+0xC0..+0x16F)
+    // Exact byte-for-byte mirror of CoopBattleMailbox in tools/arm9_coop_battle.c!
+    uint8_t  battleLockstepActive; // +0xC0: 1 while native OV[167] lockstep is active
+    uint8_t  battleLockstepMode;   // +0xC1: 0=none, 1=coop_initiator, 2=remote_launched
+    uint8_t  localBattleClientId;  // +0xC2: 0=Host, 2=Guest Co-op, 1=Guest PvP
+    uint8_t  partnerBattleClientId;// +0xC3: 2=Guest Co-op, 0=Host, 1=Guest PvP
+    uint8_t  battleHookState;      // +0xC4: 0=idle, 1=wait_partner, 2=alloc_partner, 3=solo, 4=fill_partner, 5=launch_coop, 6=in_battle
+    uint8_t  remoteBattleLaunchReq;// +0xC5: 0=idle, 1=alloc_setup, 2=fill_parties, 3=start_event
+    uint8_t  launchCompetitor;     // +0xC6: 0=Wild, 1=Trainer
+    uint8_t  launchRule;           // +0xC7: 0=Single, 1=Double
+    uint8_t  launchMultiMode;      // +0xC8: 0=Single/Double, 1=PP_AA, 5=PP_A
+    uint8_t  launchMyClientId;     // +0xC9: 0=Host, 2=Guest Co-op, 1=Guest PvP
+    uint8_t  launchPartyMask;      // +0xCA: bitmask of party[0..3] to allocate in Heap 4
+    uint8_t  launchTrainerMask;    // +0xCB: bitmask of trainerData[0..3] to allocate in Heap 4
+    uint16_t launchBgmId;          // +0xCC
+    uint16_t launchWinBgmId;       // +0xCE
+    uint32_t capturedBtlSetupPtr;  // +0xD0: Initiator's intercepted BtlSetup*
+    uint32_t allocBtlSetupPtr;     // +0xD4: Guest/PvP allocated BtlSetup*
+    uint32_t allocPartyPtr[4];     // +0xD8..+0xE7
+    uint32_t allocTrainerPtr[4];   // +0xE8..+0xF7
+    uint8_t  launchFieldSit[16];   // +0xF8..+0x107
+    uint32_t battlePrngSeed[6];    // +0x108..+0x11F (exact 24-byte BattleRandomContext)
+    uint16_t txActionSeq;          // +0x120
+    uint16_t txActionCmd;          // +0x122
+    uint16_t txActionSize;         // +0x124
+    uint16_t rxActionSeq;          // +0x126
+    uint16_t expectedRxActionSeq;  // +0x128
+    uint16_t rxActionSize;         // +0x12A
+    uint8_t  txActionBuf[32];      // +0x12C..+0x14B
+    uint8_t  rxActionBuf[32];      // +0x14C..+0x16B
+    uint16_t battleEndedSeq;       // +0x16C (incremented by ARM9 on EventBattle_Main exit)
+    uint8_t  launchNoExp;          // +0x16E (1 for PvP, 0 for Co-op)
+    uint8_t  autoInviteBattles;    // +0x16F (1 to auto-intercept Wild/NPC/Gym/Story battles for Co-op)
 };
 #pragma pack(pop)
 
 static_assert(sizeof(Dsr1ChannelRam) == RomConstants::kDsr1Stride, "DSR1 channel stride must match 1556 bytes");
-static_assert(sizeof(CoopRamMailbox) <= RomConstants::kCoopMailboxSize, "CoopRamMailbox must fit inside 0xBA0 arena");
+static_assert(sizeof(CoopRamMailbox) <= RomConstants::kCoopMailboxSize, "CoopRamMailbox must fit inside 0x800 arena");
+static_assert(offsetof(CoopRamMailbox, battleLockstepActive) == 0xC0, "battleLockstepActive must be at +0xC0");
+static_assert(offsetof(CoopRamMailbox, txActionSeq) == 0x120, "txActionSeq must be at +0x120");
+static_assert(offsetof(CoopRamMailbox, autoInviteBattles) == 0x16F, "autoInviteBattles must be at +0x16F");
 
 } // namespace legend

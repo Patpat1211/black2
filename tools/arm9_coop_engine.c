@@ -2,26 +2,30 @@
 //   - .entry  -> VA 0x02003600 (Autoload[37], max 388 bytes)
 //   - .helper -> VA 0x023DAC14 (Autoload[4] free cave at arm9+0xB57D4, max 316 bytes)
 // Hooked from TwlMain 60Hz loop 0x02005172 (originally calls empty bx lr stub 0x02005668).
+// Uses Game Freak's own field_comm_actor.c recipe (MMdlSys_AddMMdl zoneId=0, comm-actor status
+// bits 0x0E80 / 0x180000, MMdl_SetPos, MMdl_SetDrawStatus) + ZoneData_GetMatrixID so Partner
+// renders & animates cleanly across ALL 600+ maps and seamless borders in the entire ROM hack!
 
 #include <stdint.h>
 
-#define COOP_MAILBOX_ADDR    0x02003800u
-#define COOP_SCRATCH_ADDR    0x02003400u
-#define COOP_MAGIC           0x4C424331u // "LBC1"
+#define COOP_MAILBOX_ADDR         0x02003800u
+#define COOP_SCRATCH_ADDR         0x02003400u
+#define COOP_MAGIC                0x4C424331u // "LBC1"
 
-#define GLOBAL_GAMESYS_PTR   0x021410F4u
-#define OV36_SIG_ADDR        0x0217F600u
-#define OV36_SIG_VAL         0x1C0DB5F8u
-#define OV12_ADD_MMDL_ADDR   0x02166874u
-#define OV12_ADD_MMDL_SIG    0x2300B508u
-#define OV12_DEL_MMDL_ADDR   0x02166940u
-#define OV12_SET_DIR_ADDR    0x0216708Cu
-#define ORIG_FRAME_HOOK_ADDR 0x023BBAD4u
-#define REG_KEYINPUT_ADDR    0x04000130u
+#define GLOBAL_GAMESYS_PTR        0x021410F4u
+#define ARM9_GET_MATRIX_ID_ADDR   0x02018894u
+#define OV36_SIG_ADDR             0x0217F600u
+#define OV36_SIG_VAL              0x1C0DB5F8u
+#define OV12_ADD_MMDL_ADDR        0x02166874u
+#define OV12_ADD_MMDL_SIG         0x2300B508u
+#define OV12_DEL_MMDL_ADDR        0x02166940u
+#define OV12_SET_DRAW_STATUS_ADDR 0x021670F4u
+#define OV12_SET_POS_ADDR         0x02167BCCu
 
-#define PARTNER_OBJ_ID       0x00FEu
-#define NATE_OBJ_CODE        0x00E7u
-#define ROSA_OBJ_CODE        0x00F0u
+#define PLAYER_OBJ_ID             0x00FFu
+#define PARTNER_OBJ_ID            0x00FEu
+#define NATE_OBJ_CODE             0x00E7u
+#define ROSA_OBJ_CODE             0x00F0u
 
 typedef struct {
     uint32_t magic;                // +0x00
@@ -60,7 +64,7 @@ typedef struct {
 
     uint8_t  partnerPresent;       // +0x54
     uint8_t  partnerDir;           // +0x55
-    uint8_t  partnerMoveAnim;      // +0x56
+    uint8_t  partnerMoveAnim;      // +0x56 (drawStatus: 0=idle, 3=walk, 0xA=run)
     uint8_t  partnerMovementMode;  // +0x57
     uint16_t partnerMapId;         // +0x58
     int16_t  partnerX;             // +0x5A
@@ -75,6 +79,10 @@ typedef struct {
     uint8_t  partnerTrainerGender; // +0x70
     uint8_t  partnerTrainerAvatarClass; // +0x71
     uint16_t partnerAvatarGraphicId;    // +0x72
+
+    uint8_t  pad74[0x44];          // +0x74..+0xB7
+    uint16_t localMatrixId;        // +0xB8
+    uint16_t partnerMatrixId;      // +0xBA
 } CoopMailbox;
 
 typedef struct {
@@ -97,15 +105,23 @@ typedef struct {
 } MMdlHeader;
 
 typedef struct {
-    uint16_t prevKey;
-    uint16_t interactCooldown;
+    int32_t x;
+    int32_t y;
+    int32_t z;
+} VecFx32;
+
+typedef struct {
+    uint16_t lastZoneId;
+    uint16_t pad;
+    VecFx32  vec;
     MMdlHeader hdr;
 } CoopScratch;
 
-typedef void     (*OrigHookFn)(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3);
+typedef uint16_t (*GetMatrixIdFn)(uint16_t zoneId);
 typedef uint32_t (*AddMmdlFn)(uint32_t mmdlSys, const MMdlHeader* hdr, uint16_t zoneId);
 typedef void     (*DelMmdlFn)(uint32_t mmdl);
-typedef void     (*SetDirFn)(uint32_t mmdl, uint16_t dir);
+typedef void     (*SetPosFn)(uint32_t mmdl, const VecFx32* vec, uint16_t dir);
+typedef void     (*SetDrawStatusFn)(uint32_t mmdl, uint16_t status);
 
 static inline int is_ram_aligned(uint32_t p) {
     return (p & 0xFFC00003u) == 0x02000000u;
@@ -118,11 +134,10 @@ static void coop_sync_partner_mmdl(
     uint32_t mmdlArr
 ) {
     volatile CoopScratch* sc = (volatile CoopScratch*)COOP_SCRATCH_ADDR;
-    uint16_t zoneId = box->localMapId;
 
-    // 1. Scan MMdl[1..63] for existing Partner MMdl (objId == 0x00FE)
+    // 1. Scan MMdl[0..63] for existing Partner MMdl (objId == 0x00FE)
     uint32_t pm = 0;
-    for (uint32_t i = 1; i < 64; ++i) {
+    for (uint32_t i = 0; i < 64; ++i) {
         uint32_t m = mmdlArr + (i << 8);
         if ((*(volatile uint32_t*)m & 1u) && *(volatile uint16_t*)(m + 0x08u) == PARTNER_OBJ_ID) {
             pm = m;
@@ -130,7 +145,9 @@ static void coop_sync_partner_mmdl(
         }
     }
 
-    int want = box->partnerPresent && (box->partnerMapId == zoneId);
+    // Host bridge sets box->partnerPresent = 1 ONLY when partner is on the same zone OR same
+    // Unova seamless Matrix 0 AND within active 3D chunk range (|dx|<=16, |dy|<=16)!
+    uint8_t want = box->partnerPresent;
     uint16_t code = box->partnerAvatarGraphicId;
     if (!code) code = box->partnerTrainerGender ? ROSA_OBJ_CODE : NATE_OBJ_CODE;
 
@@ -143,6 +160,7 @@ static void coop_sync_partner_mmdl(
         int32_t fxZ = box->partnerFxZ;
         if (!fxZ) fxZ = box->localFxZ;
         uint16_t pdir = (uint16_t)(box->partnerDir & 3u);
+
         if (!pm) {
             uint32_t* p = (uint32_t*)&sc->hdr;
             for (int k = 0; k < 9; ++k) p[k] = 0;
@@ -152,42 +170,42 @@ static void coop_sync_partner_mmdl(
             sc->hdr.gx = (uint16_t)box->partnerX;
             sc->hdr.gz = (uint16_t)box->partnerY;
             sc->hdr.gyFx = fxZ;
-            pm = ((AddMmdlFn)(OV12_ADD_MMDL_ADDR | 1u))(mmdlSys, (const MMdlHeader*)&sc->hdr, zoneId);
+            // Spawn with zoneId=0 exactly like Game Freak's field_comm_actor.c (0x0218AFE2)!
+            pm = ((AddMmdlFn)(OV12_ADD_MMDL_ADDR | 1u))(mmdlSys, (const MMdlHeader*)&sc->hdr, 0u);
+            if (is_ram_aligned(pm)) {
+                // Exact field_comm_actor.c multiplayer status bits:
+                // bit0 |= 0x0E80 (no collision, no auto-hide, no pause), bit1 |= 0x180000 (no zone auto-delete!)
+                *(volatile uint32_t*)(pm + 0x00u) |= 0x00000E80u;
+                *(volatile uint32_t*)(pm + 0x04u) |= 0x00180000u;
+            }
         }
 
         if (is_ram_aligned(pm)) {
-            int16_t px = box->partnerX;
-            int16_t py = box->partnerY;
-            int16_t pz = box->partnerZ;
-            // Update both gposPrev (+0x36..+0x3A) and gpos (+0x3C..+0x40) + fx32 (+0x44..+0x4C)
-            *(volatile int16_t*)(pm + 0x36u) = px;
-            *(volatile int16_t*)(pm + 0x38u) = pz;
-            *(volatile int16_t*)(pm + 0x3Au) = py;
-            *(volatile int16_t*)(pm + 0x3Cu) = px;
-            *(volatile int16_t*)(pm + 0x3Eu) = pz;
-            *(volatile int16_t*)(pm + 0x40u) = py;
-            *(volatile int32_t*)(pm + 0x44u) = box->partnerFxX;
-            *(volatile int32_t*)(pm + 0x48u) = fxZ;
-            *(volatile int32_t*)(pm + 0x4Cu) = box->partnerFxY;
-            if ((*(volatile uint16_t*)(pm + 0x18u) & 3u) != pdir) {
-                ((SetDirFn)(OV12_SET_DIR_ADDR | 1u))(pm, pdir);
-            }
+            *(volatile uint32_t*)(pm + 0x00u) &= ~0x00000004u; // Keep visible (never vanished!)
+            sc->vec.x = box->partnerFxX;
+            sc->vec.y = fxZ;
+            sc->vec.z = box->partnerFxY;
+            ((SetPosFn)(OV12_SET_POS_ADDR | 1u))(pm, (const VecFx32*)&sc->vec, pdir);
+            ((SetDrawStatusFn)(OV12_SET_DRAW_STATUS_ADDR | 1u))(pm, box->partnerMoveAnim);
         }
     }
 
     box->partnerMmdlPtr = pm;
+    if (*(volatile uint32_t*)0x02002800u) {
+        ((void (*)(void))0x02002805u)();
+    }
 }
 
 __attribute__((section(".entry"), used))
 void coop_arm9_on_frame(void) {
     // Called every 60Hz frame from TwlMain 0x02005172 right after GameSys_Main (0x02005328).
-    // Original target 0x02005668 is an empty `bx lr` debug stub, so no trampoline is needed!
     volatile CoopMailbox* box = (volatile CoopMailbox*)COOP_MAILBOX_ADDR;
+    volatile CoopScratch* sc = (volatile CoopScratch*)COOP_SCRATCH_ADDR;
     if (box->magic != COOP_MAGIC) {
         uint32_t* p = (uint32_t*)box;
         for (int i = 0; i < 48; ++i) p[i] = 0;
         box->magic = COOP_MAGIC;
-        box->protocolVersion = 3;
+        box->protocolVersion = 4;
     }
     box->romHeartbeatFrame++;
     box->localInOverworld = 0;
@@ -221,23 +239,35 @@ void coop_arm9_on_frame(void) {
     if (!is_ram_aligned(mmdlSys)) return;
     if (*(volatile uint32_t*)(mmdlSys + 0x40u) != fSys) return;
     uint32_t mmdlArr = *(volatile uint32_t*)(mmdlSys + 0x1Cu);
-    if (!is_ram_aligned(mmdlArr) || *(volatile uint16_t*)(mmdlArr + 0x08u) != 0x00FFu) return;
+    if (!is_ram_aligned(mmdlArr)) return;
+
+    // Universal Player MMdl scan across all 64 slots (never assume slot 0!)
+    uint32_t player = 0;
+    for (uint32_t i = 0; i < 64; ++i) {
+        uint32_t m = mmdlArr + (i << 8);
+        if ((*(volatile uint32_t*)m & 1u) && *(volatile uint16_t*)(m + 0x08u) == PLAYER_OBJ_ID) {
+            player = m;
+            break;
+        }
+    }
+    if (!player) return;
 
     box->localInOverworld = 1;
-    box->localMapId = *(volatile uint16_t*)(fSys + 0xE8u);
-    box->localAvatarGraphicId = *(volatile uint16_t*)(mmdlArr + 0x0Cu);
-    // Exact MMdl_GetDirDisp offset verified from ov[12] 0x02167078 = +0x18!
-    uint8_t d = (uint8_t)(*(volatile uint16_t*)(mmdlArr + 0x18u) & 3u);
-    box->localDir = d;
-    int16_t lx = *(volatile int16_t*)(mmdlArr + 0x3Cu);
-    int16_t ly = *(volatile int16_t*)(mmdlArr + 0x40u);
-    box->localX = lx;
-    box->localZ = *(volatile int16_t*)(mmdlArr + 0x3Eu);
-    box->localY = ly;
-    box->localFxX = *(volatile int32_t*)(mmdlArr + 0x44u);
-    box->localFxZ = *(volatile int32_t*)(mmdlArr + 0x48u);
-    box->localFxY = *(volatile int32_t*)(mmdlArr + 0x4Cu);
-    box->localMoveAnim = (*(volatile uint32_t*)(mmdlArr + 0x2Cu) != 0xFFFFFFFFu) ? 1u : 0u;
+    uint16_t zoneId = *(volatile uint16_t*)(fSys + 0xE8u);
+    box->localMapId = zoneId;
+    if (zoneId != sc->lastZoneId) {
+        sc->lastZoneId = zoneId;
+        box->localMatrixId = ((GetMatrixIdFn)(ARM9_GET_MATRIX_ID_ADDR | 1u))(zoneId);
+    }
+    box->localAvatarGraphicId = *(volatile uint16_t*)(player + 0x0Cu);
+    box->localDir = (uint8_t)(*(volatile uint16_t*)(player + 0x18u) & 3u);
+    box->localX = *(volatile int16_t*)(player + 0x3Cu);
+    box->localZ = *(volatile int16_t*)(player + 0x3Eu);
+    box->localY = *(volatile int16_t*)(player + 0x40u);
+    box->localFxX = *(volatile int32_t*)(player + 0x44u);
+    box->localFxZ = *(volatile int32_t*)(player + 0x48u);
+    box->localFxY = *(volatile int32_t*)(player + 0x4Cu);
+    box->localMoveAnim = (*(volatile uint32_t*)(player + 0x2Cu) != 0xFFFFFFFFu) ? 1u : 0u;
 
     coop_sync_partner_mmdl(box, mmdlSys, mmdlArr);
 }

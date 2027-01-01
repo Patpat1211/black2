@@ -30,6 +30,7 @@ struct CoopHudStatus {
     bool romHookActive = false;
     bool localInOverworld = false;
     bool sameMapAsPartner = false;
+    bool partnerMmdlVisible = false;
     CoopSessionPhase sessionPhase = CoopSessionPhase::Offline;
     CoopDifficultyTier difficultyTier = CoopDifficultyTier::BalancedCoop2P;
     uint8_t maxPartyPerPlayer = RomConstants::kMaxCoopPartyPerPlayer;
@@ -37,6 +38,8 @@ struct CoopHudStatus {
     uint32_t rttMs = 0;
     uint16_t localMapId = 0;
     uint16_t partnerMapId = 0;
+    uint16_t localMatrixId = 0xFFFF;
+    uint16_t partnerMatrixId = 0xFFFF;
     int16_t localX = 0;
     int16_t localY = 0;
     int16_t partnerX = 0;
@@ -51,6 +54,10 @@ struct CoopHudStatus {
     uint8_t effectiveBattleCap = 0;
     bool pendingBattleInvite = false;
     uint8_t pendingBattleKind = 0;
+    bool outgoingBattleInvitePending = false;
+    uint8_t outgoingBattleKind = 0;
+    bool nativeBattleLockstepActive = false;
+    bool nativeBattleIsPvp = false;
 
     // Joined-world Partner Interaction & Live Trade state
     uint8_t pendingInteractKind = 0;      // CoopInteractKind received from partner
@@ -122,8 +129,11 @@ public:
 
     // Battle & Event triggers invoked by UI or ARM9 hook
     void SetLocalInSoloBattle(bool inSoloBattle);
+    void SetAutoInviteBattles(bool enabled);
     void SendBattleInvite(uint8_t battleKind, uint16_t trainerOrSpeciesId);
     void AcceptPendingBattleInvite();
+    void DeclinePendingBattleInvite();
+    void SoloOverridePendingBattle();
     void SubmitBattleTurnAction(uint8_t actionType, uint16_t moveOrItemId, uint8_t targetSlot);
     void EndCoopBattle();
     void BroadcastEventDelta(const EventDelta& delta);
@@ -155,6 +165,30 @@ private:
     bool IsDuplicateReliableSeqLocked(uint32_t seq);
 
     void ServiceLbc1Mailbox(uint32_t frameCounter);
+    void ServiceNativeBattleEngineLocked(CoopRamMailbox& box, uint32_t frameCounter);
+    void InstallDynamicBattleHooksLocked();
+    void StartPvpBattleAsHostLocked();
+    void BeginInitiatorCoopInterceptLocked(CoopRamMailbox& box, uint32_t frameCounter);
+    void CompleteInitiatorCoopFillLocked(CoopRamMailbox& box);
+    void CompleteRemoteBattleFillLocked(CoopRamMailbox& box);
+    void HandleNativeBattleEndedLocked(CoopRamMailbox& box);
+    void ResetNativeBattleStateLocked();
+    void WriteTrainerDataToRamLocked(
+        uint32_t tdPtr,
+        uint32_t trId,
+        uint32_t trType,
+        uint32_t aiBit,
+        const uint16_t items[4],
+        const uint16_t nameUtf16[16]
+    );
+    void ReadTrainerDataFromRamLocked(
+        uint32_t tdPtr,
+        uint32_t& outTrId,
+        uint32_t& outTrType,
+        uint32_t& outAiBit,
+        uint16_t outItems[4],
+        uint16_t outNameUtf16[16]
+    ) const;
     void ServiceDsr1LegacyMailbox(uint32_t frameCounter);
     void RefreshLocalLivePartyLocked();
     void TryCommitTradeLocked();
@@ -199,6 +233,11 @@ private:
     bool dsr1OnlineActive_ = false;
     bool romHookActive_ = false;
     bool localInOverworld_ = false;
+    bool partnerMmdlVisible_ = false;
+    int32_t lastPartnerFxX_ = 0;
+    int32_t lastPartnerFxY_ = 0;
+    uint32_t partnerMotionHoldFrames_ = 0;
+    uint8_t partnerLastAnimCode_ = 0;
     CoopDifficultyTier difficultyTier_ = CoopDifficultyTier::BalancedCoop2P;
 
     uint32_t sessionId_ = 0;
@@ -276,6 +315,41 @@ private:
     CoopBattleControlMode battleControlMode_ = CoopBattleControlMode::None;
     uint16_t battleTurnNumber_ = 0;
     uint8_t currentTurnBallOwner_ = 0;
+
+    // Native Gen 5 OV[167] Battle Lockstep & Multi-Battle / PvP State
+    struct PendingNativeBattleData {
+        NativeBattleInvitePayload invite{};
+        bool hasInvite = false;
+        uint8_t slotReceivedMask[4] = {0, 0, 0, 0};
+        std::array<std::array<uint8_t, 220>, 6> slotMons[4]{};
+        bool readyReceived = false;
+        NativeBattleReadyPayload ready{};
+    };
+
+    bool autoInviteBattles_ = true;
+    bool nativeBattleActive_ = false;
+    bool nativeBattleIsPvp_ = false;
+    bool nativeBattleIsInitiator_ = false;
+    bool outgoingNativeBattlePending_ = false;
+    bool pendingPartnerAcceptLaunch_ = false;
+    uint32_t activeNativeBattleId_ = 0;
+    uint32_t nativeBattleInviteSentFrame_ = 0;
+    uint8_t nativeBattleLocalClientId_ = 0;
+    uint8_t nativeBattlePartnerClientId_ = 2;
+    uint16_t lastForwardedTxActionSeq_ = 0;
+    uint16_t lastSeenBattleEndedSeq_ = 0;
+    uint8_t desiredBattleHookState_ = 0;
+    uint8_t desiredRemoteLaunchReq_ = 0;
+    PendingNativeBattleData nativeBattleData_{};
+    std::deque<NativeBattleActionPayload> rxActionQueue_;
+
+    // Post-battle party preservation (protects slots #4..#6 in 3+3 Co-op & saves Guest EXP/HP!)
+    uint32_t origLivePartyCount_ = 0;
+    std::array<std::array<uint8_t, 220>, 6> origLivePartyRaw_{};
+    bool hasOrigLivePartySnapshot_ = false;
+    uint32_t guestBattlePartyMonCount_ = 0;
+    std::array<std::array<uint8_t, 220>, 3> guestBattlePartyMirror_{};
+    bool hasGuestBattlePartyMirror_ = false;
 };
 
 } // namespace legend

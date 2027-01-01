@@ -98,6 +98,8 @@ struct EmulatorContainerView: View {
                         )
                     } else if appState.hudStatus.pendingBattleInvite && !isLiveDraggingLayout {
                         battleInviteBanner
+                    } else if appState.hudStatus.outgoingBattleInvitePending && !isLiveDraggingLayout {
+                        outgoingBattleInviteBanner
                     }
 
                     if showPartnerActionDialog && appState.hudStatus.connected && !isLiveDraggingLayout {
@@ -239,11 +241,29 @@ struct EmulatorContainerView: View {
     }
 
     private var partnerPillText: String {
-        let name = appState.hudStatus.partnerName.isEmpty ? "Đồng đội" : appState.hudStatus.partnerName
-        if appState.hudStatus.sameMapAsPartner {
-            return "\(name) · Cùng Map · Lại gần bấm A / Chạm"
+        let h = appState.hudStatus
+        let name = h.partnerName.isEmpty ? "Đồng đội" : h.partnerName
+        if h.nativeBattleLockstepActive {
+            let mode = h.nativeBattleIsPvp ? "PvP 1v1" : "Co-op 2v2"
+            return "\(name) · \(mode) Đồng Bộ · \(max(1, h.rttMs))ms"
         }
-        return "\(name) · Map #\(appState.hudStatus.partnerMapId) · \(max(1, appState.hudStatus.rttMs))ms"
+        if !h.romHookActive {
+            return "\(name) · Đang chờ ROM Hook · \(max(1, h.rttMs))ms"
+        }
+        if h.partnerMmdlVisible {
+            return "\(name) · Đã hiện · Lại gần bấm A / Chạm"
+        }
+        if h.sameMapAsPartner {
+            let dx = Int(h.partnerX) - Int(h.localX)
+            let dy = Int(h.partnerY) - Int(h.localY)
+            let dist = max(abs(dx), abs(dy))
+            let dirArrow: String = abs(dx) >= abs(dy) ? (dx > 0 ? "→" : "←") : (dy > 0 ? "↓" : "↑")
+            return "\(name) · Cùng vùng \(dirArrow)\(dist) ô · \(max(1, h.rttMs))ms"
+        }
+        if h.partnerMapId == 0 {
+            return "\(name) · Đang vào game · \(max(1, h.rttMs))ms"
+        }
+        return "\(name) · Map #\(h.partnerMapId) (bạn #\(h.localMapId)) · \(max(1, h.rttMs))ms"
     }
 
     // MARK: - Clean Delta-Style Console Quick Menu Sheet
@@ -458,17 +478,37 @@ struct EmulatorContainerView: View {
         }
     }
 
+    private func battleKindLabel(_ kind: UInt8) -> String {
+        switch kind {
+        case 0: return "Quái Hoang Dã"
+        case 1: return "NPC Trainer"
+        case 2: return "Gym Leader"
+        case 3: return "Cốt Truyện"
+        case 4: return "PvP 1v1"
+        default: return "Co-op"
+        }
+    }
+
     private var battleInviteBanner: some View {
-        HStack {
+        let name = appState.hudStatus.partnerName.isEmpty ? "Đồng đội" : appState.hudStatus.partnerName
+        let kindStr = battleKindLabel(appState.hudStatus.pendingBattleKind)
+        return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(appState.hudStatus.partnerName) mời đánh Co-op 3+3!")
+                Text("\(name) mời đánh \(kindStr) (3+3)!")
                     .font(.subheadline.bold())
                     .foregroundStyle(.white)
-                Text("Chạm để vào Multi-Battle 2v2 cùng đồng đội")
+                Text("Multi-Battle 2v2 gốc của game · Đồng bộ Ability/Move/Đổi con")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.85))
             }
             Spacer()
+            Button("Từ chối") {
+                appState.bridge.declinePendingBattleInvite()
+                appState.refreshCoopHud()
+            }
+            .buttonStyle(.bordered)
+            .tint(.white)
+
             Button("Vào đánh!") {
                 appState.bridge.acceptPendingBattleInvite()
                 appState.refreshCoopHud()
@@ -477,7 +517,37 @@ struct EmulatorContainerView: View {
             .tint(.orange)
         }
         .padding(12)
-        .background(Color.indigo.opacity(0.92), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Color.indigo.opacity(0.94), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.orange.opacity(0.55), lineWidth: 1))
+    }
+
+    private var outgoingBattleInviteBanner: some View {
+        let name = appState.hudStatus.partnerName.isEmpty ? "Đồng đội" : appState.hudStatus.partnerName
+        let kindStr = battleKindLabel(appState.hudStatus.outgoingBattleKind)
+        return HStack(spacing: 8) {
+            ProgressView()
+                .tint(.white)
+                .scaleEffect(0.85)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Đang mời \(name) vào trận \(kindStr)...")
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
+                Text("Trận sẽ tự bắt đầu 2v2 ngay khi \(name) đồng ý")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.82))
+            }
+            Spacer()
+            Button("Đánh Solo") {
+                appState.bridge.soloOverridePendingBattle()
+                appState.refreshCoopHud()
+            }
+            .font(.caption.bold())
+            .buttonStyle(.bordered)
+            .tint(.white)
+        }
+        .padding(11)
+        .background(Color.black.opacity(0.84), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(layoutStore.skin.accent.opacity(0.6), lineWidth: 1))
     }
 
     private func toggleFastForward() {

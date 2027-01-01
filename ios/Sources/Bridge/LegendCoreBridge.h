@@ -56,12 +56,15 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL romHookActive;
 @property (nonatomic, assign) BOOL localInOverworld;
 @property (nonatomic, assign) BOOL sameMapAsPartner;
+@property (nonatomic, assign) BOOL partnerMmdlVisible;
 @property (nonatomic, assign) uint8_t difficultyTier;
 @property (nonatomic, assign) uint8_t maxPartyPerPlayer;
 @property (nonatomic, assign) uint8_t partnerPartyCount;
 @property (nonatomic, assign) uint32_t rttMs;
 @property (nonatomic, assign) uint16_t localMapId;
 @property (nonatomic, assign) uint16_t partnerMapId;
+@property (nonatomic, assign) uint16_t localMatrixId;
+@property (nonatomic, assign) uint16_t partnerMatrixId;
 @property (nonatomic, assign) int16_t localX;
 @property (nonatomic, assign) int16_t localY;
 @property (nonatomic, assign) int16_t partnerX;
@@ -75,6 +78,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) uint8_t effectiveBattleCap;
 @property (nonatomic, assign) BOOL pendingBattleInvite;
 @property (nonatomic, assign) uint8_t pendingBattleKind;
+@property (nonatomic, assign) BOOL outgoingBattleInvitePending;
+@property (nonatomic, assign) uint8_t outgoingBattleKind;
+@property (nonatomic, assign) BOOL nativeBattleLockstepActive;
+@property (nonatomic, assign) BOOL nativeBattleIsPvp;
 
 // Joined-World In-Game Partner Interaction & Live Trade
 @property (nonatomic, assign) uint8_t pendingInteractKind;
@@ -137,6 +144,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)sendBattleInviteKind:(uint8_t)battleKind trainerOrSpeciesId:(uint16_t)targetId NS_SWIFT_NAME(sendBattleInvite(kind:trainerOrSpeciesId:));
 - (void)acceptPendingBattleInvite NS_SWIFT_NAME(acceptPendingBattleInvite());
+- (void)declinePendingBattleInvite NS_SWIFT_NAME(declinePendingBattleInvite());
+- (void)soloOverridePendingBattle NS_SWIFT_NAME(soloOverridePendingBattle());
 - (void)endCoopBattle NS_SWIFT_NAME(endCoopBattle());
 - (LegendCoopHudObjC *)coopHudStatus NS_SWIFT_NAME(coopHudStatus());
 

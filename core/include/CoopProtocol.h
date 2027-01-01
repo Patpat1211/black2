@@ -38,6 +38,13 @@ enum class CoopPacketType : uint8_t {
     TradeCommit = 0x28,
     TradeCompleteAck = 0x29,
 
+    // Native Gen 5 OV[167] Co-op Multi-Battle (Wild/NPC/Gym/Story) & 1v1 PvP Lockstep
+    NativeBattleInvite = 0x2A,
+    NativeBattleMonChunk = 0x2B,
+    NativeBattleReady = 0x2C,
+    NativeBattleAction = 0x2D,
+    NativeBattleCancel = 0x2E,
+
     RelayBind = 0x30,
     Dsr1RelayPacket = 0x31,
 };
@@ -193,10 +200,11 @@ struct OverworldStatePayload {
     uint8_t trainerGender;     // Exact chosen character (0=Nate, 1=Rosa)
     uint8_t trainerAvatarClass;
     uint16_t avatarGraphicId;  // Exact native ROM MMdl sprite ID (never fake UI overlay!)
-    // Extended smooth sub-tile world fx32 coordinates (backwards-compatible tail!)
+    // Extended smooth sub-tile world fx32 coordinates + Matrix ID (backwards-compatible tail!)
     int32_t fxX;
     int32_t fxY;
     int32_t fxZ;
+    uint16_t matrixId;
 };
 
 struct EventDeltaPayload {
@@ -289,6 +297,61 @@ struct TradeCommitPayload {
 
 struct TradeCompleteAckPayload {
     uint32_t tradeId;
+};
+
+struct NativeBattleInvitePayload {
+    uint32_t battleId;
+    uint8_t mode;                  // 1 = Co-op 2v2 Multi-Battle, 2 = 1v1 PvP
+    uint8_t battleKind;            // 0 = Wild, 1 = Trainer, 2 = Gym, 3 = Story, 4 = PvP
+    uint8_t competitor;            // 0 = Wild, 1 = Trainer
+    uint8_t rule;                  // 0 = Single (PvP), 1 = Double (Co-op 2v2)
+    uint8_t multiMode;             // 0 = Single/Double, 1 = PP_AA (2v2), 5 = PP_A (2v1)
+    uint8_t initiatorGender;       // 0 = Nate, 1 = Rosa
+    uint16_t mapId;
+    uint16_t bgmId;
+    uint16_t winBgmId;
+    uint8_t fieldSit[16];
+    uint32_t prngSeed[6];          // Exact 24-byte BattleRandomContext
+    uint8_t partyCount[4];         // [0]=Initiator, [1]=Enemy1, [2]=Partner(0 on invite), [3]=Enemy2
+    uint32_t trainerTrId[4];
+    uint32_t trainerTrType[4];
+    uint32_t trainerAiBit[4];
+    uint16_t trainerItems[4][4];
+    uint16_t trainerNameUtf16[4][16];
+    char initiatorName[20];
+};
+
+struct NativeBattleMonChunkPayload {
+    uint32_t battleId;
+    uint8_t partySlot;             // 0=Initiator, 1=Enemy1, 2=Partner, 3=Enemy2
+    uint8_t monIndex;              // 0..5
+    uint8_t totalInSlot;           // 1..6
+    uint8_t reserved;
+    uint8_t rawPartyPokemon220[220];
+};
+
+struct NativeBattleReadyPayload {
+    uint32_t battleId;
+    uint8_t accepted;              // 1 = joined, 0 = declined
+    uint8_t joinerGender;          // 0 = Nate, 1 = Rosa
+    uint8_t joinerPartyCount;      // 1..3 (Co-op) or 1..6 (PvP)
+    uint8_t reserved;
+    char joinerName[20];
+};
+
+struct NativeBattleActionPayload {
+    uint32_t battleId;
+    uint16_t actionSeq;            // 1, 2, 3, ...
+    uint16_t cmd;                  // BTL_ADAPTER command code (0x02/0x03/0x04/0x05/0x06)
+    uint16_t size;                 // 1..32
+    uint16_t reserved;
+    uint8_t rawBytes[32];
+};
+
+struct NativeBattleCancelPayload {
+    uint32_t battleId;
+    uint8_t reason;                // 0 = initiator went solo, 1 = partner declined, 2 = battle ended
+    uint8_t reserved[3];
 };
 
 struct WorldSnapshotChunkPayload {

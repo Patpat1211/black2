@@ -248,6 +248,14 @@ static LegendPartyMonObjC *PartyMonToObjC(const legend::CoopPartyMonSummary &m) 
     _bridge->Coop().AcceptPendingBattleInvite();
 }
 
+- (void)declinePendingBattleInvite {
+    _bridge->Coop().DeclinePendingBattleInvite();
+}
+
+- (void)soloOverridePendingBattle {
+    _bridge->Coop().SoloOverridePendingBattle();
+}
+
 - (void)endCoopBattle {
     _bridge->Coop().EndCoopBattle();
 }
@@ -266,12 +274,15 @@ static LegendPartyMonObjC *PartyMonToObjC(const legend::CoopPartyMonSummary &m) 
     hud.romHookActive = s.romHookActive;
     hud.localInOverworld = s.localInOverworld;
     hud.sameMapAsPartner = s.sameMapAsPartner;
+    hud.partnerMmdlVisible = s.partnerMmdlVisible;
     hud.difficultyTier = static_cast<uint8_t>(s.difficultyTier);
     hud.maxPartyPerPlayer = s.maxPartyPerPlayer;
     hud.partnerPartyCount = s.partnerPartyCount;
     hud.rttMs = s.rttMs;
     hud.localMapId = s.localMapId;
     hud.partnerMapId = s.partnerMapId;
+    hud.localMatrixId = s.localMatrixId;
+    hud.partnerMatrixId = s.partnerMatrixId;
     hud.localX = s.localX;
     hud.localY = s.localY;
     hud.partnerX = s.partnerX;
@@ -285,6 +296,10 @@ static LegendPartyMonObjC *PartyMonToObjC(const legend::CoopPartyMonSummary &m) 
     hud.effectiveBattleCap = s.effectiveBattleCap;
     hud.pendingBattleInvite = s.pendingBattleInvite;
     hud.pendingBattleKind = s.pendingBattleKind;
+    hud.outgoingBattleInvitePending = s.outgoingBattleInvitePending;
+    hud.outgoingBattleKind = s.outgoingBattleKind;
+    hud.nativeBattleLockstepActive = s.nativeBattleLockstepActive;
+    hud.nativeBattleIsPvp = s.nativeBattleIsPvp;
 
     hud.pendingInteractKind = s.pendingInteractKind;
     hud.outgoingInteractKind = s.outgoingInteractKind;
