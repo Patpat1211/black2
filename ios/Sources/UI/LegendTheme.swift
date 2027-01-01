@@ -1,93 +1,210 @@
 import SwiftUI
 import UIKit
 
-enum ConsoleSkinTheme: Int, CaseIterable, Codable, Identifiable {
-    case obsidianCyber = 0
-    case kyuremIce = 1
-    case reshiramCrimson = 2
-    case retroEmerald = 3
+/// 5 distinct selectable controller button styles inspired by Delta, DSi hardware, New 3DS SNES, melonDS & Folium.
+enum ControllerButtonStyle: Int, CaseIterable, Codable, Identifiable {
+    case dsiMatte3D = 0       // Chuẩn Nintendo DSi / Delta nhám 3D liền khối
+    case melonAuthentic = 1   // Template nút gốc melonDS (trích xuất trực tiếp từ melonDS)
+    case snesColor3D = 2      // 4 nút màu đặc 3D nổi bật (New 3DS / Super Famicom)
+    case frostedGlass = 3     // Kính mờ tối giản không vỏ nền (Folium style)
+    case cyberNeon = 4        // Nút đen OLED viền phát sáng hiện đại
 
     var id: Int { rawValue }
 
     var displayName: String {
         switch self {
-        case .obsidianCyber: return "Unova Obsidian"
-        case .kyuremIce: return "Kyurem Ice"
-        case .reshiramCrimson: return "Reshiram Gold"
-        case .retroEmerald: return "Emerald Mint"
+        case .dsiMatte3D: return "DSi Matte 3D"
+        case .melonAuthentic: return "melonDS Gốc"
+        case .snesColor3D: return "3DS / SNES 4 Màu"
+        case .frostedGlass: return "Kính Mờ Folium"
+        case .cyberNeon: return "OLED Neon"
         }
     }
 
     var shortName: String {
         switch self {
-        case .obsidianCyber: return "Obsidian"
-        case .kyuremIce: return "Kyurem"
-        case .reshiramCrimson: return "Reshiram"
-        case .retroEmerald: return "Mint"
+        case .dsiMatte3D: return "DSi 3D"
+        case .melonAuthentic: return "melonDS"
+        case .snesColor3D: return "4 Màu"
+        case .frostedGlass: return "Kính mờ"
+        case .cyberNeon: return "Neon"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .dsiMatte3D: return "dpad.fill"
+        case .melonAuthentic: return "gamecontroller.fill"
+        case .snesColor3D: return "circle.grid.cross.fill"
+        case .frostedGlass: return "sparkles.rectangle.stack"
+        case .cyberNeon: return "bolt.circle.fill"
+        }
+    }
+
+    var drawsConsoleShellFaceplate: Bool {
+        switch self {
+        case .dsiMatte3D, .snesColor3D:
+            return true
+        case .melonAuthentic, .frostedGlass, .cyberNeon:
+            return false
+        }
+    }
+}
+
+/// 6 selectable UI & Handheld Shell themes transforming both the Home Page and the In-Game Console Faceplate!
+enum ConsoleSkinTheme: Int, CaseIterable, Codable, Identifiable {
+    case blackKyurem = 0
+    case deltaIndigo = 1
+    case dsLiteWhite = 2
+    case dsiCharcoal = 3
+    case zekromStorm = 4
+    case atomicEmerald = 5
+
+    var id: Int { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .blackKyurem: return "Black Kyurem"
+        case .deltaIndigo: return "Delta Purple"
+        case .dsLiteWhite: return "DS Lite Trắng"
+        case .dsiCharcoal: return "DSi Đen Nhám"
+        case .zekromStorm: return "Zekrom Storm"
+        case .atomicEmerald: return "Atomic Emerald"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .blackKyurem: return "Kyurem"
+        case .deltaIndigo: return "Delta"
+        case .dsLiteWhite: return "DS Trắng"
+        case .dsiCharcoal: return "DSi Đen"
+        case .zekromStorm: return "Zekrom"
+        case .atomicEmerald: return "Emerald"
+        }
+    }
+
+    var isLightShell: Bool {
+        self == .dsLiteWhite
+    }
+
+    var heroImageName: String {
+        switch self {
+        case .zekromStorm: return "BannerStorm"
+        default: return "HeroKyurem"
         }
     }
 
     var accent: Color {
         switch self {
-        case .obsidianCyber: return Color(red: 0.20, green: 0.85, blue: 1.00)
-        case .kyuremIce: return Color(red: 0.45, green: 0.88, blue: 1.00)
-        case .reshiramCrimson: return Color(red: 1.00, green: 0.62, blue: 0.22)
-        case .retroEmerald: return Color(red: 0.22, green: 0.92, blue: 0.68)
+        case .blackKyurem: return Color(red: 0.22, green: 0.84, blue: 1.00)
+        case .deltaIndigo: return Color(red: 0.56, green: 0.44, blue: 1.00)
+        case .dsLiteWhite: return Color(red: 0.20, green: 0.56, blue: 0.98)
+        case .dsiCharcoal: return Color(red: 0.34, green: 0.78, blue: 0.98)
+        case .zekromStorm: return Color(red: 1.00, green: 0.52, blue: 0.20)
+        case .atomicEmerald: return Color(red: 0.20, green: 0.90, blue: 0.62)
         }
     }
 
     var secondaryAccent: Color {
         switch self {
-        case .obsidianCyber: return Color(red: 0.56, green: 0.36, blue: 1.00)
-        case .kyuremIce: return Color(red: 0.24, green: 0.46, blue: 0.98)
-        case .reshiramCrimson: return Color(red: 0.95, green: 0.26, blue: 0.38)
-        case .retroEmerald: return Color(red: 0.16, green: 0.68, blue: 0.96)
+        case .blackKyurem: return Color(red: 0.14, green: 0.44, blue: 0.95)
+        case .deltaIndigo: return Color(red: 0.82, green: 0.36, blue: 0.96)
+        case .dsLiteWhite: return Color(red: 0.42, green: 0.66, blue: 0.98)
+        case .dsiCharcoal: return Color(red: 0.45, green: 0.50, blue: 0.58)
+        case .zekromStorm: return Color(red: 0.94, green: 0.22, blue: 0.32)
+        case .atomicEmerald: return Color(red: 0.10, green: 0.64, blue: 0.74)
         }
     }
 
     var accentUIColor: UIColor {
         switch self {
-        case .obsidianCyber: return UIColor(red: 0.20, green: 0.85, blue: 1.00, alpha: 1)
-        case .kyuremIce: return UIColor(red: 0.45, green: 0.88, blue: 1.00, alpha: 1)
-        case .reshiramCrimson: return UIColor(red: 1.00, green: 0.62, blue: 0.22, alpha: 1)
-        case .retroEmerald: return UIColor(red: 0.22, green: 0.92, blue: 0.68, alpha: 1)
+        case .blackKyurem: return UIColor(red: 0.22, green: 0.84, blue: 1.00, alpha: 1)
+        case .deltaIndigo: return UIColor(red: 0.56, green: 0.44, blue: 1.00, alpha: 1)
+        case .dsLiteWhite: return UIColor(red: 0.18, green: 0.54, blue: 0.96, alpha: 1)
+        case .dsiCharcoal: return UIColor(red: 0.34, green: 0.78, blue: 0.98, alpha: 1)
+        case .zekromStorm: return UIColor(red: 1.00, green: 0.52, blue: 0.20, alpha: 1)
+        case .atomicEmerald: return UIColor(red: 0.20, green: 0.90, blue: 0.62, alpha: 1)
         }
     }
 
     var bgTop: Color {
         switch self {
-        case .obsidianCyber: return Color(red: 0.04, green: 0.06, blue: 0.11)
-        case .kyuremIce: return Color(red: 0.03, green: 0.08, blue: 0.15)
-        case .reshiramCrimson: return Color(red: 0.10, green: 0.05, blue: 0.08)
-        case .retroEmerald: return Color(red: 0.03, green: 0.09, blue: 0.09)
+        case .blackKyurem: return Color(red: 0.04, green: 0.05, blue: 0.09)
+        case .deltaIndigo: return Color(red: 0.10, green: 0.07, blue: 0.20)
+        case .dsLiteWhite: return Color(red: 0.08, green: 0.10, blue: 0.14)
+        case .dsiCharcoal: return Color(red: 0.06, green: 0.07, blue: 0.08)
+        case .zekromStorm: return Color(red: 0.10, green: 0.04, blue: 0.06)
+        case .atomicEmerald: return Color(red: 0.03, green: 0.10, blue: 0.08)
         }
     }
 
     var bgBottom: Color {
         switch self {
-        case .obsidianCyber: return Color(red: 0.07, green: 0.09, blue: 0.17)
-        case .kyuremIce: return Color(red: 0.05, green: 0.13, blue: 0.22)
-        case .reshiramCrimson: return Color(red: 0.16, green: 0.08, blue: 0.10)
-        case .retroEmerald: return Color(red: 0.05, green: 0.14, blue: 0.13)
+        case .blackKyurem: return Color(red: 0.06, green: 0.08, blue: 0.14)
+        case .deltaIndigo: return Color(red: 0.15, green: 0.11, blue: 0.30)
+        case .dsLiteWhite: return Color(red: 0.13, green: 0.15, blue: 0.20)
+        case .dsiCharcoal: return Color(red: 0.10, green: 0.11, blue: 0.13)
+        case .zekromStorm: return Color(red: 0.16, green: 0.07, blue: 0.09)
+        case .atomicEmerald: return Color(red: 0.05, green: 0.16, blue: 0.13)
         }
     }
 
-    var padFillUIColor: UIColor {
+    // Physical Handheld Console Shell Colors (Delta / DSi / DS Lite Matte Faceplate)
+    var shellTopUIColor: UIColor {
         switch self {
-        case .obsidianCyber: return UIColor(red: 0.11, green: 0.13, blue: 0.20, alpha: 1)
-        case .kyuremIce: return UIColor(red: 0.10, green: 0.18, blue: 0.28, alpha: 1)
-        case .reshiramCrimson: return UIColor(red: 0.18, green: 0.11, blue: 0.14, alpha: 1)
-        case .retroEmerald: return UIColor(red: 0.09, green: 0.17, blue: 0.16, alpha: 1)
+        case .blackKyurem: return UIColor(red: 0.11, green: 0.13, blue: 0.18, alpha: 1)
+        case .deltaIndigo: return UIColor(red: 0.24, green: 0.19, blue: 0.44, alpha: 1)
+        case .dsLiteWhite: return UIColor(red: 0.92, green: 0.93, blue: 0.95, alpha: 1)
+        case .dsiCharcoal: return UIColor(red: 0.14, green: 0.15, blue: 0.17, alpha: 1)
+        case .zekromStorm: return UIColor(red: 0.18, green: 0.10, blue: 0.12, alpha: 1)
+        case .atomicEmerald: return UIColor(red: 0.08, green: 0.22, blue: 0.18, alpha: 1)
         }
     }
 
-    var padStrokeUIColor: UIColor {
+    var shellBottomUIColor: UIColor {
         switch self {
-        case .obsidianCyber: return UIColor(white: 1.0, alpha: 0.22)
-        case .kyuremIce: return UIColor(red: 0.62, green: 0.90, blue: 1.0, alpha: 0.34)
-        case .reshiramCrimson: return UIColor(red: 1.0, green: 0.72, blue: 0.42, alpha: 0.32)
-        case .retroEmerald: return UIColor(red: 0.45, green: 0.96, blue: 0.76, alpha: 0.30)
+        case .blackKyurem: return UIColor(red: 0.06, green: 0.07, blue: 0.11, alpha: 1)
+        case .deltaIndigo: return UIColor(red: 0.14, green: 0.11, blue: 0.29, alpha: 1)
+        case .dsLiteWhite: return UIColor(red: 0.83, green: 0.85, blue: 0.89, alpha: 1)
+        case .dsiCharcoal: return UIColor(red: 0.08, green: 0.09, blue: 0.10, alpha: 1)
+        case .zekromStorm: return UIColor(red: 0.10, green: 0.05, blue: 0.07, alpha: 1)
+        case .atomicEmerald: return UIColor(red: 0.04, green: 0.13, blue: 0.11, alpha: 1)
         }
+    }
+
+    var buttonTopUIColor: UIColor {
+        switch self {
+        case .dsLiteWhite: return UIColor(red: 0.99, green: 0.99, blue: 1.00, alpha: 1)
+        case .deltaIndigo: return UIColor(red: 0.34, green: 0.28, blue: 0.58, alpha: 1)
+        case .dsiCharcoal: return UIColor(red: 0.25, green: 0.26, blue: 0.29, alpha: 1)
+        case .zekromStorm: return UIColor(red: 0.28, green: 0.17, blue: 0.20, alpha: 1)
+        case .atomicEmerald: return UIColor(red: 0.15, green: 0.33, blue: 0.28, alpha: 1)
+        case .blackKyurem: return UIColor(red: 0.21, green: 0.24, blue: 0.32, alpha: 1)
+        }
+    }
+
+    var buttonBottomUIColor: UIColor {
+        switch self {
+        case .dsLiteWhite: return UIColor(red: 0.84, green: 0.86, blue: 0.90, alpha: 1)
+        case .deltaIndigo: return UIColor(red: 0.21, green: 0.17, blue: 0.40, alpha: 1)
+        case .dsiCharcoal: return UIColor(red: 0.16, green: 0.17, blue: 0.19, alpha: 1)
+        case .zekromStorm: return UIColor(red: 0.17, green: 0.10, blue: 0.12, alpha: 1)
+        case .atomicEmerald: return UIColor(red: 0.08, green: 0.21, blue: 0.17, alpha: 1)
+        case .blackKyurem: return UIColor(red: 0.13, green: 0.15, blue: 0.21, alpha: 1)
+        }
+    }
+
+    var buttonLabelUIColor: UIColor {
+        isLightShell ? UIColor(red: 0.20, green: 0.23, blue: 0.29, alpha: 1) : UIColor.white.withAlphaComponent(0.94)
+    }
+
+    var wellUIColor: UIColor {
+        isLightShell ? UIColor(red: 0.72, green: 0.75, blue: 0.80, alpha: 1) : UIColor.black.withAlphaComponent(0.52)
+    }
+
+    var hingeUIColor: UIColor {
+        isLightShell ? UIColor(red: 0.78, green: 0.80, blue: 0.85, alpha: 1) : UIColor(white: 0.07, alpha: 1)
     }
 }
 
@@ -104,24 +221,24 @@ struct LegendBackdropView: View {
             .ignoresSafeArea()
 
             Circle()
-                .fill(skin.accent.opacity(0.18))
-                .frame(width: 340, height: 340)
-                .blur(radius: 90)
-                .offset(x: -130, y: -220)
+                .fill(skin.accent.opacity(0.14))
+                .frame(width: 320, height: 320)
+                .blur(radius: 95)
+                .offset(x: -120, y: -200)
 
             Circle()
-                .fill(skin.secondaryAccent.opacity(0.16))
-                .frame(width: 320, height: 320)
+                .fill(skin.secondaryAccent.opacity(0.12))
+                .frame(width: 300, height: 300)
                 .blur(radius: 100)
-                .offset(x: 150, y: 240)
+                .offset(x: 140, y: 240)
         }
     }
 }
 
 struct LegendGlassCard<Content: View>: View {
     let skin: ConsoleSkinTheme
-    var cornerRadius: CGFloat = 22
-    var padding: CGFloat = 16
+    var cornerRadius: CGFloat = 20
+    var padding: CGFloat = 14
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -134,7 +251,7 @@ struct LegendGlassCard<Content: View>: View {
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                             .strokeBorder(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(0.18), skin.accent.opacity(0.18), Color.white.opacity(0.04)],
+                                    colors: [Color.white.opacity(0.16), skin.accent.opacity(0.14), Color.white.opacity(0.04)],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 ),
@@ -142,69 +259,5 @@ struct LegendGlassCard<Content: View>: View {
                             )
                     )
             )
-    }
-}
-
-struct LegendCartridgeBadgeView: View {
-    let skin: ConsoleSkinTheme
-    let title: String
-    let gameCode: String
-    let hasRom: Bool
-
-    var body: some View {
-        ZStack {
-            // Nintendo DS Cartridge silhouette with subtle angled notch
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [Color(red: 0.14, green: 0.16, blue: 0.24), Color(red: 0.08, green: 0.09, blue: 0.15)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(skin.accent.opacity(hasRom ? 0.55 : 0.22), lineWidth: 1.4)
-                )
-                .shadow(color: skin.accent.opacity(hasRom ? 0.24 : 0.0), radius: 14, y: 6)
-
-            VStack(spacing: 6) {
-                HStack(spacing: 3) {
-                    Capsule().fill(Color.white.opacity(0.18)).frame(width: 24, height: 3)
-                    Capsule().fill(skin.accent.opacity(0.75)).frame(width: 10, height: 3)
-                }
-                .padding(.top, 6)
-
-                // Cartridge Sticker Artwork
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [skin.accent.opacity(0.85), skin.secondaryAccent.opacity(0.90)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    VStack(spacing: 2) {
-                        Image(systemName: hasRom ? "bolt.shield.fill" : "opticaldisc")
-                            .font(.system(size: 20, weight: .bold))
-                            .foregroundStyle(.white)
-                        Text("BLACK 2")
-                            .font(.system(size: 10, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
-                        Text(hasRom ? gameCode : "NDS")
-                            .font(.system(size: 8, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.85))
-                    }
-                }
-                .frame(width: 58, height: 54)
-
-                Text(hasRom ? "TWL" : "EMPTY")
-                    .font(.system(size: 7, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.45))
-                    .padding(.bottom, 4)
-            }
-        }
-        .frame(width: 74, height: 86)
     }
 }

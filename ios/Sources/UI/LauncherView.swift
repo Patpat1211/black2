@@ -9,7 +9,7 @@ struct LauncherView: View {
     @State private var showSavePicker = false
     @State private var showCoopLobby = false
     @State private var showLayoutEditor = false
-    @State private var showAdvancedDrawer = false
+    @State private var showFilesAndProfile = false
     @State private var errorAlert: String?
 
     private var hasRom: Bool {
@@ -23,43 +23,60 @@ struct LauncherView: View {
     var body: some View {
         GeometryReader { proxy in
             let isLandscape = proxy.size.width > proxy.size.height
-            let symHPad = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, isLandscape ? 18 : 16)
+            let hPad = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, isLandscape ? 20 : 16)
 
             ZStack {
-                LegendBackdropView(skin: layoutStore.skin)
+                // Full-bleed darkened artwork backdrop matching selected theme
+                Image(layoutStore.skin.heroImageName)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                    .blur(radius: 32)
+                    .overlay(
+                        LinearGradient(
+                            colors: [
+                                layoutStore.skin.bgTop.opacity(0.84),
+                                layoutStore.skin.bgBottom.opacity(0.94),
+                                Color.black.opacity(0.96),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .ignoresSafeArea()
 
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 16) {
-                        topBrandHeader(isLandscape: isLandscape)
+                if isLandscape {
+                    // Balanced 50/50 Landscape Console Game Hub (Switch / PS5 style!)
+                    HStack(spacing: 18) {
+                        heroPosterCard(height: max(220, proxy.size.height - 28), isLandscape: true)
+                            .frame(maxWidth: .infinity)
 
-                        if isLandscape {
-                            // Evenly balanced 50% / 50% Landscape Console Dashboard across all iPhone widths!
-                            HStack(alignment: .top, spacing: 16) {
-                                VStack(spacing: 14) {
-                                    heroCartridgeCard(isLandscape: true)
-                                    saveVaultCard
-                                }
-                                .frame(maxWidth: .infinity)
-
-                                VStack(spacing: 14) {
-                                    bentoQuickGrid(isLandscape: true)
-                                    trainerProfileCard
-                                    advancedFooterCard
-                                }
-                                .frame(maxWidth: .infinity)
+                        ScrollView(showsIndicators: false) {
+                            VStack(spacing: 14) {
+                                playPrimaryButton
+                                consoleActionDock
+                                quickStyleStrip
                             }
-                        } else {
-                            // Sleek Portrait Handheld Home Layout
-                            heroCartridgeCard(isLandscape: false)
-                            bentoQuickGrid(isLandscape: false)
-                            trainerProfileCard
-                            saveVaultCard
-                            advancedFooterCard
+                            .padding(.vertical, 8)
                         }
+                        .frame(maxWidth: .infinity)
                     }
-                    .padding(.horizontal, symHPad)
-                    .padding(.top, isLandscape ? 10 : 12)
-                    .padding(.bottom, 28)
+                    .padding(.horizontal, hPad)
+                    .padding(.vertical, 10)
+                } else {
+                    // Ultra-clean Portrait Game Hub (Zero form clutter!)
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 18) {
+                            heroPosterCard(height: min(max(proxy.size.height * 0.43, 300), 390), isLandscape: false)
+                            playPrimaryButton
+                            consoleActionDock
+                            quickStyleStrip
+                        }
+                        .padding(.horizontal, hPad)
+                        .padding(.top, 10)
+                        .padding(.bottom, 28)
+                    }
                 }
             }
             .fullScreenCover(isPresented: $appState.isPlaying) {
@@ -77,6 +94,9 @@ struct LauncherView: View {
                     layoutStore: layoutStore,
                     initialIsLandscape: isLandscape
                 )
+            }
+            .sheet(isPresented: $showFilesAndProfile) {
+                romAndProfileSheet
             }
             .fileImporter(
                 isPresented: $showRomPicker,
@@ -122,280 +142,272 @@ struct LauncherView: View {
         }
     }
 
-    // MARK: - Top Brand Header
+    // MARK: - Cinematic Official Artwork Hero Card
 
-    private func topBrandHeader(isLandscape: Bool) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text("LEGEND BLACK 2")
-                        .font(.system(size: isLandscape ? 20 : 23, weight: .black, design: .rounded))
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [.white, layoutStore.skin.accent],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                    Text("CO-OP")
-                        .font(.system(size: 10, weight: .black, design: .monospaced))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(layoutStore.skin.accent, in: Capsule())
-                }
-                Text("Giả lập iOS Native · 60 FPS No-JIT · iOS ↔ Android")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.65))
-            }
+    private func heroPosterCard(height: CGFloat, isLandscape: Bool) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            Image(layoutStore.skin.heroImageName)
+                .resizable()
+                .scaledToFill()
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+                .clipped()
 
-            Spacer()
+            LinearGradient(
+                colors: [
+                    Color.black.opacity(0.08),
+                    Color.black.opacity(0.32),
+                    Color.black.opacity(0.92),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
 
-            // Quick Skin Cycle Pill
-            Button {
-                let all = ConsoleSkinTheme.allCases
-                let nextIdx = ((all.firstIndex(of: layoutStore.skin) ?? 0) + 1) % all.count
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    layoutStore.skin = all[nextIdx]
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(LinearGradient(colors: [layoutStore.skin.accent, layoutStore.skin.secondaryAccent], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 12, height: 12)
-                    Text(layoutStore.skin.shortName)
-                        .font(.caption2.bold())
-                        .foregroundStyle(.white.opacity(0.9))
-                }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
-                .background(Color.white.opacity(0.08), in: Capsule())
-                .overlay(Capsule().strokeBorder(layoutStore.skin.accent.opacity(0.35), lineWidth: 1))
-            }
-        }
-    }
-
-    // MARK: - Hero DS Cartridge Showcase Card
-
-    private func heroCartridgeCard(isLandscape: Bool) -> some View {
-        LegendGlassCard(skin: layoutStore.skin, cornerRadius: 26, padding: 18) {
-            VStack(spacing: 16) {
-                HStack(alignment: .center, spacing: 14) {
-                    LegendCartridgeBadgeView(
-                        skin: layoutStore.skin,
-                        title: appState.romInfo?.title ?? "LEGEND B2",
-                        gameCode: appState.romInfo?.gameCode ?? "IREO",
-                        hasRom: hasRom
-                    )
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(hasRom ? Color.green : Color.orange)
-                                .frame(width: 7, height: 7)
-                            Text(hasRom ? "SẴN SÀNG CHƠI" : "CHƯA NẠP FILE .NDS")
-                                .font(.system(size: 10, weight: .black, design: .monospaced))
-                                .foregroundStyle(hasRom ? Color.green : Color.orange)
-                        }
-
-                        Text(hasRom ? (appState.romInfo?.title ?? "Pokémon Legend Black 2") : "Pokémon Legend Black 2")
-                            .font(.title3.bold())
+            // Top floating status chips
+            VStack {
+                HStack {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(hasRom ? Color.green : Color.orange)
+                            .frame(width: 7, height: 7)
+                        Text(hasRom ? "SẴN SÀNG · 60 FPS" : "CHƯA CÓ ROM")
+                            .font(.system(size: 10, weight: .black, design: .monospaced))
                             .foregroundStyle(.white)
-                            .lineLimit(1)
-
-                        HStack(spacing: 6) {
-                            miniTag(text: hasRom ? "Mã \(appState.romInfo?.gameCode ?? "IREO")" : "Cần file .nds", color: layoutStore.skin.accent)
-                            miniTag(text: hasSave ? "Save: Có sẵn" : "Save: Mới", color: hasSave ? .mint : .white.opacity(0.55))
-                        }
-
-                        Text(appState.statusBanner)
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.62))
-                            .lineLimit(2)
                     }
-                    Spacer(minLength: 0)
-                }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
 
-                // Main Primary CTA Button
-                Button {
-                    if hasRom {
-                        appState.launchGame()
-                    } else {
+                    Spacer()
+
+                    Button {
                         showRomPicker = true
-                    }
-                } label: {
-                    HStack(spacing: 10) {
-                        if appState.isLoadingRom {
-                            ProgressView()
-                                .tint(.black)
-                            Text("ĐANG KHỞI ĐỘNG MELONDS...")
-                                .font(.headline.bold())
-                        } else if hasRom {
-                            Image(systemName: "play.fill")
-                                .font(.headline)
-                            Text("VÀO GAME NGAY")
-                                .font(.headline.weight(.black))
-                        } else {
-                            Image(systemName: "folder.badge.plus")
-                                .font(.headline)
-                            Text("CHỌN FILE ROM (.NDS)")
-                                .font(.headline.weight(.black))
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: hasRom ? "arrow.triangle.2.circlepath" : "plus.circle.fill")
+                                .font(.caption2.bold())
+                            Text(hasRom ? "Đổi ROM" : "Chọn ROM")
+                                .font(.caption2.bold())
                         }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
                     }
-                    .foregroundStyle(.black)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
-                    .background(
-                        LinearGradient(
-                            colors: [layoutStore.skin.accent, layoutStore.skin.accent.opacity(0.75)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                }
+                .padding(14)
+                Spacer()
+            }
+
+            // Bottom official game cover badge & clean metadata
+            HStack(alignment: .bottom, spacing: 14) {
+                Image("LegendLogo")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: isLandscape ? 60 : 72, height: isLandscape ? 60 : 72)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(layoutStore.skin.accent.opacity(0.75), lineWidth: 1.5)
                     )
-                    .shadow(color: layoutStore.skin.accent.opacity(0.35), radius: 14, y: 6)
-                }
-                .disabled(appState.isLoadingRom)
+                    .shadow(color: .black.opacity(0.6), radius: 10, y: 4)
 
-                // Secondary Quick Action Strip
-                HStack(spacing: 10) {
-                    quickChip(icon: "arrow.triangle.2.circlepath", title: hasRom ? "Đổi ROM" : "Nhập ROM") {
-                        showRomPicker = true
-                    }
-                    quickChip(icon: "slider.horizontal.3", title: "Màn & Nút") {
-                        showLayoutEditor = true
-                    }
-                    quickChip(icon: "person.2.wave.2.fill", title: "Phòng Co-op") {
-                        showCoopLobby = true
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("POKÉMON LEGEND BLACK 2")
+                        .font(.system(size: isLandscape ? 17 : 20, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+
+                    HStack(spacing: 6) {
+                        metaBadge(hasRom ? (appState.romInfo?.gameCode ?? "IREO") : "NDS", tint: layoutStore.skin.accent)
+                        metaBadge(hasSave ? "SAVE 512KB" : "NEW SAVE", tint: hasSave ? .mint : .white.opacity(0.65))
+                        metaBadge(appState.selectedCharacterGender == 1 ? "ROSA" : "NATE", tint: appState.selectedCharacterGender == 1 ? .pink : .cyan)
                     }
                 }
+                Spacer(minLength: 0)
             }
+            .padding(16)
         }
+        .frame(height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.28), layoutStore.skin.accent.opacity(0.38), Color.white.opacity(0.06)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.2
+                )
+        )
+        .shadow(color: .black.opacity(0.55), radius: 22, y: 12)
     }
 
-    // MARK: - 2-Column Bento Feature Grid
+    // MARK: - Bold Primary Play Button
 
-    private func bentoQuickGrid(isLandscape: Bool) -> some View {
-        let activeCfg = layoutStore.config(isLandscape: isLandscape)
-        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-            // Card 1: Co-op 2 Players
-            Button {
+    private var playPrimaryButton: some View {
+        Button {
+            if hasRom {
+                appState.launchGame()
+            } else {
+                showRomPicker = true
+            }
+        } label: {
+            HStack(spacing: 10) {
+                if appState.isLoadingRom {
+                    ProgressView()
+                        .tint(.black)
+                    Text("ĐANG NẠP GAME...")
+                        .font(.headline.weight(.black))
+                } else if hasRom {
+                    Image(systemName: "play.fill")
+                        .font(.title3)
+                    Text("CHƠI NGAY")
+                        .font(.title3.weight(.black))
+                } else {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.title3)
+                    Text("CHỌN FILE ROM (.NDS)")
+                        .font(.headline.weight(.black))
+                }
+            }
+            .foregroundStyle(.black)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+            .background(
+                LinearGradient(
+                    colors: [layoutStore.skin.accent, layoutStore.skin.accent.opacity(0.78)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+            )
+            .shadow(color: layoutStore.skin.accent.opacity(0.38), radius: 16, y: 8)
+        }
+        .disabled(appState.isLoadingRom)
+    }
+
+    // MARK: - 3 Clean Equal Action Tiles (Zero Clutter!)
+
+    private var consoleActionDock: some View {
+        HStack(spacing: 10) {
+            dockTile(icon: "person.2.wave.2.fill", title: "Co-op 2 Máy", subtitle: "iOS ↔ Android", tint: .mint) {
                 showCoopLobby = true
-            } label: {
-                LegendGlassCard(skin: layoutStore.skin, cornerRadius: 20, padding: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Image(systemName: "person.2.wave.2.fill")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundStyle(.mint)
-                                .frame(width: 36, height: 36)
-                                .background(Color.mint.opacity(0.16), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.bold())
-                                .foregroundStyle(.white.opacity(0.4))
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Co-op 2 Máy")
-                                .font(.subheadline.bold())
-                                .foregroundStyle(.white)
-                            Text("Gym 3+3 · Đồng bộ Nate/Rosa · AI chống rớt mạng")
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.65))
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                        }
-                    }
-                }
             }
-            .buttonStyle(.plain)
-
-            // Card 2: Screen & Controls Studio
-            Button {
+            dockTile(icon: "paintbrush.fill", title: "Style & Màn", subtitle: layoutStore.buttonStyle.shortName, tint: layoutStore.skin.accent) {
                 showLayoutEditor = true
-            } label: {
-                LegendGlassCard(skin: layoutStore.skin, cornerRadius: 20, padding: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Image(systemName: "gamecontroller.fill")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundStyle(layoutStore.skin.accent)
-                                .frame(width: 36, height: 36)
-                                .background(layoutStore.skin.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.bold())
-                                .foregroundStyle(.white.opacity(0.4))
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Màn & Nút Bấm")
-                                .font(.subheadline.bold())
-                                .foregroundStyle(.white)
-                            Text("\(activeCfg.preset.title) · Nút \(Int(activeCfg.buttonScale * 100))% · Kéo thả")
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.65))
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                        }
-                    }
-                }
             }
-            .buttonStyle(.plain)
+            dockTile(icon: "person.crop.circle.fill", title: "Hồ Sơ & Save", subtitle: appState.trainerName.prefix(10).description, tint: .orange) {
+                showFilesAndProfile = true
+            }
         }
     }
 
-    // MARK: - Trainer Character & Speed Card
+    private func dockTile(icon: String, title: String, subtitle: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(tint)
+                    .frame(width: 42, height: 42)
+                    .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                VStack(spacing: 2) {
+                    Text(title)
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.58))
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 13)
+            .padding(.horizontal, 6)
+            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.white.opacity(0.11), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
 
-    private var trainerProfileCard: some View {
-        LegendGlassCard(skin: layoutStore.skin, cornerRadius: 22, padding: 16) {
+    // MARK: - 1-Tap Visual Skin & Button Style Bar Right on Home!
+
+    private var quickStyleStrip: some View {
+        LegendGlassCard(skin: layoutStore.skin, cornerRadius: 20, padding: 14) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Label("Hồ sơ Trainer & Tốc độ", systemImage: "person.crop.circle.badge.checkmark")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.white)
+                    Text("Giao diện Vỏ Máy")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white.opacity(0.82))
                     Spacer()
-                    Text("Tự khớp RAM")
+                    Text(layoutStore.skin.displayName)
                         .font(.caption2.bold())
                         .foregroundStyle(layoutStore.skin.accent)
                 }
 
-                // Custom styled dark input field (no ugly white iOS roundedBorder!)
-                HStack(spacing: 10) {
-                    Image(systemName: "tag.fill")
-                        .font(.caption)
-                        .foregroundStyle(layoutStore.skin.accent)
-                    TextField("Nhập tên Trainer của bạn", text: $appState.trainerName)
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.white)
-                        .tint(layoutStore.skin.accent)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
-
-                // Visual Nate (Nam) vs Rosa (Nữ) Character Selector
-                HStack(spacing: 10) {
-                    characterCard(title: "Nate (Nam)", subtitle: "Nhân vật Nam gốc", icon: "figure.walk", gender: 0, tint: .cyan)
-                    characterCard(title: "Rosa (Nữ)", subtitle: "Nhân vật Nữ gốc", icon: "figure.stand.dress", gender: 1, tint: .pink)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(ConsoleSkinTheme.allCases) { theme in
+                            let selected = layoutStore.skin == theme
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    layoutStore.skin = theme
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(LinearGradient(colors: [Color(theme.shellTopUIColor), theme.accent], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                        .frame(width: 16, height: 16)
+                                        .overlay(Circle().strokeBorder(.white.opacity(0.6), lineWidth: 1))
+                                    Text(theme.shortName)
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(selected ? .white : .white.opacity(0.75))
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 7)
+                                .background(selected ? theme.accent.opacity(0.28) : Color.white.opacity(0.06), in: Capsule())
+                                .overlay(Capsule().strokeBorder(selected ? theme.accent : Color.white.opacity(0.10), lineWidth: 1.2))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
 
                 HStack {
-                    Text("Tốc độ Fast-Forward")
+                    Text("Style Nút Bấm")
                         .font(.caption.bold())
-                        .foregroundStyle(.white.opacity(0.78))
+                        .foregroundStyle(.white.opacity(0.82))
                     Spacer()
-                    HStack(spacing: 6) {
-                        ForEach([1, 2, 3], id: \.self) { mult in
-                            let selected = appState.fastForwardMultiplier == mult
-                            Button("\(mult)x") {
-                                appState.fastForwardMultiplier = mult
+                    Text(layoutStore.buttonStyle.displayName)
+                        .font(.caption2.bold())
+                        .foregroundStyle(layoutStore.skin.accent)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(ControllerButtonStyle.allCases) { style in
+                            let selected = layoutStore.buttonStyle == style
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    layoutStore.buttonStyle = style
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: style.iconName)
+                                        .font(.caption2.bold())
+                                    Text(style.shortName)
+                                        .font(.caption2.bold())
+                                }
+                                .foregroundStyle(selected ? .black : .white.opacity(0.82))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 7)
+                                .background(selected ? layoutStore.skin.accent : Color.white.opacity(0.06), in: Capsule())
+                                .overlay(Capsule().strokeBorder(selected ? layoutStore.skin.accent : Color.white.opacity(0.10), lineWidth: 1))
                             }
-                            .font(.caption.monospaced().bold())
-                            .foregroundStyle(selected ? .black : .white.opacity(0.8))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(selected ? layoutStore.skin.accent : Color.white.opacity(0.08), in: Capsule())
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -403,134 +415,146 @@ struct LauncherView: View {
         }
     }
 
-    private func characterCard(title: String, subtitle: String, icon: String, gender: UInt8, tint: Color) -> some View {
+    // MARK: - Dedicated Clean Sheet for ROM, Save (.sav), Trainer Profile & Turbo
+
+    private var romAndProfileSheet: some View {
+        NavigationStack {
+            ZStack {
+                LegendBackdropView(skin: layoutStore.skin)
+
+                ScrollView {
+                    VStack(spacing: 14) {
+                        LegendGlassCard(skin: layoutStore.skin) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("Hồ sơ Trainer Co-op")
+                                    .font(.subheadline.bold())
+
+                                HStack(spacing: 10) {
+                                    Image(systemName: "tag.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(layoutStore.skin.accent)
+                                    TextField("Nhập tên Trainer", text: $appState.trainerName)
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(.white)
+                                        .tint(layoutStore.skin.accent)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+
+                                HStack(spacing: 10) {
+                                    characterButton(title: "Nam (Nate)", gender: 0, tint: .cyan)
+                                    characterButton(title: "Nữ (Rosa)", gender: 1, tint: .pink)
+                                }
+
+                                HStack {
+                                    Text("Tốc độ Fast-Forward")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.white.opacity(0.8))
+                                    Spacer()
+                                    HStack(spacing: 6) {
+                                        ForEach([1, 2, 3], id: \.self) { mult in
+                                            let sel = appState.fastForwardMultiplier == mult
+                                            Button("\(mult)x") { appState.fastForwardMultiplier = mult }
+                                                .font(.caption.monospaced().bold())
+                                                .foregroundStyle(sel ? .black : .white)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 6)
+                                                .background(sel ? layoutStore.skin.accent : Color.white.opacity(0.10), in: Capsule())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        LegendGlassCard(skin: layoutStore.skin) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("Quản lý Tệp ROM (.nds) & Save (.sav)")
+                                    .font(.subheadline.bold())
+
+                                Button {
+                                    showFilesAndProfile = false
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { showRomPicker = true }
+                                } label: {
+                                    Label(hasRom ? "Đổi file ROM (.nds) khác" : "Chọn file ROM (.nds)", systemImage: "opticaldisc.fill")
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(.black)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 12)
+                                        .background(layoutStore.skin.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+
+                                HStack(spacing: 10) {
+                                    Button {
+                                        showFilesAndProfile = false
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { showSavePicker = true }
+                                    } label: {
+                                        Label("Nhập Save", systemImage: "square.and.arrow.down")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.white)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 11)
+                                            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    }
+
+                                    if hasSave {
+                                        ShareLink(item: appState.saveStorageURL) {
+                                            Label("Xuất Save", systemImage: "square.and.arrow.up")
+                                                .font(.caption.bold())
+                                                .foregroundStyle(layoutStore.skin.accent)
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 11)
+                                                .background(layoutStore.skin.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        LegendGlassCard(skin: layoutStore.skin) {
+                            Toggle("Vá ArenaHi RAM Co-op nâng cao (tắt mặc định để boot sạch)", isOn: $appState.applyInMemoryCoopHook)
+                                .font(.caption)
+                                .tint(layoutStore.skin.accent)
+                        }
+                    }
+                    .padding()
+                }
+            }
+            .navigationTitle("Hồ Sơ & Tệp Game")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Xong") { showFilesAndProfile = false }
+                        .font(.headline)
+                        .foregroundStyle(layoutStore.skin.accent)
+                }
+            }
+        }
+    }
+
+    private func characterButton(title: String, gender: UInt8, tint: Color) -> some View {
         let selected = appState.selectedCharacterGender == gender
         return Button {
             appState.selectedCharacterGender = gender
             appState.syncLocalCharacterToBridge()
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(selected ? .white : tint)
-                    .frame(width: 34, height: 34)
-                    .background(selected ? tint : tint.opacity(0.18), in: Circle())
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.caption.bold())
-                        .foregroundStyle(.white)
-                    Text(subtitle)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.62))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(10)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(selected ? tint.opacity(0.20) : Color.white.opacity(0.04))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(selected ? tint : Color.white.opacity(0.10), lineWidth: 1.2)
-                    )
-            )
+            Text(title)
+                .font(.caption.bold())
+                .foregroundStyle(selected ? .black : .white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(selected ? tint : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: - Save Vault Card
-
-    private var saveVaultCard: some View {
-        LegendGlassCard(skin: layoutStore.skin, cornerRadius: 20, padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Label("Kho dữ liệu Save (.sav)", systemImage: "externaldrive.fill")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.white)
-                    Spacer()
-                    Text(hasSave ? "512 KB · An toàn" : "Tự tạo khi lưu")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.white.opacity(0.6))
-                }
-
-                HStack(spacing: 10) {
-                    Button {
-                        showSavePicker = true
-                    } label: {
-                        Label("Nhập Save", systemImage: "square.and.arrow.down")
-                            .font(.caption.bold())
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .foregroundStyle(.white)
-                    }
-
-                    if hasSave {
-                        ShareLink(item: appState.saveStorageURL) {
-                            Label("Xuất / Sao lưu", systemImage: "square.and.arrow.up")
-                                .font(.caption.bold())
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(layoutStore.skin.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .foregroundStyle(layoutStore.skin.accent)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - Collapsible Advanced Drawer
-
-    private var advancedFooterCard: some View {
-        DisclosureGroup(isExpanded: $showAdvancedDrawer) {
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle("Vá ArenaHi RAM Co-op thử nghiệm (tắt mặc định để boot sạch)", isOn: $appState.applyInMemoryCoopHook)
-                    .font(.caption)
-                    .tint(layoutStore.skin.accent)
-                Text("Hỗ trợ tay cầm Bluetooth (Xbox / PS5 / Backbone MFi) tự động khi kết nối.")
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.55))
-            }
-            .padding(.top, 8)
-        } label: {
-            Label("Tuỳ chọn kỹ thuật nâng cao", systemImage: "wrench.and.screwdriver")
-                .font(.caption.bold())
-                .foregroundStyle(.white.opacity(0.70))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
-    }
-
-    // MARK: - Helpers
-
-    private func miniTag(text: String, color: Color) -> some View {
+    private func metaBadge(_ text: String, tint: Color) -> some View {
         Text(text)
             .font(.system(size: 10, weight: .bold, design: .monospaced))
-            .foregroundStyle(color)
+            .foregroundStyle(tint)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(color.opacity(0.14), in: Capsule())
-    }
-
-    private func quickChip(icon: String, title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.caption2.bold())
-                Text(title)
-                    .font(.caption2.bold())
-                    .lineLimit(1)
-            }
-            .foregroundStyle(.white.opacity(0.9))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 9)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
-        }
-        .disabled(appState.isLoadingRom)
+            .background(tint.opacity(0.18), in: Capsule())
     }
 }

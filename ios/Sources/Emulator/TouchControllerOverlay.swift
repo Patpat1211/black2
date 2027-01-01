@@ -2,49 +2,54 @@ import GameController
 import SwiftUI
 import UIKit
 
-/// Native UIKit Multi-Touch Gamepad + Live Drag-and-Drop Layout Canvas + Hardware GCController Support.
-/// Solves all SwiftUI DragGesture hit-test / multi-touch / system edge delay issues with 0ms UIKit touches!
+/// Hardware-grade Native UIKit Multi-Touch Console Faceplate & Gamepad Engine.
+/// Supports 5 selectable Button Styles (DSi Matte 3D, melonDS Authentic, SNES 4-Color, Folium Frosted Glass, OLED Neon),
+/// 6 Console Shell Skins, integrated MENU / FF console keys, pass-through Bottom DS Touch Screen, Live Drag & GCController.
 struct TouchControllerOverlay: UIViewRepresentable {
     let geometry: ComputedConsoleGeometry
     let skin: ConsoleSkinTheme
+    let buttonStyle: ControllerButtonStyle
     let buttonOpacity: Double
     let hapticsEnabled: Bool
     let hapticStrength: Int
     let isEditingLayout: Bool
+    let fastForwardActive: Bool
+    let coopConnected: Bool
     let onMaskChanged: (UInt32) -> Void
+    let onMenuTapped: () -> Void
+    let onToggleFastForward: () -> Void
     let onDragElement: (DraggableLayoutElement, CGFloat, CGFloat) -> Void
 
     func makeUIView(context: Context) -> NativeGamepadCanvasView {
         let view = NativeGamepadCanvasView()
-        view.onMaskChanged = onMaskChanged
-        view.onDragElement = onDragElement
-        view.updateConfiguration(
-            geometry: geometry,
-            skin: skin,
-            buttonOpacity: buttonOpacity,
-            hapticsEnabled: hapticsEnabled,
-            hapticStrength: hapticStrength,
-            isEditingLayout: isEditingLayout
-        )
+        bind(view)
         return view
     }
 
     func updateUIView(_ uiView: NativeGamepadCanvasView, context: Context) {
-        uiView.onMaskChanged = onMaskChanged
-        uiView.onDragElement = onDragElement
-        uiView.updateConfiguration(
+        bind(uiView)
+    }
+
+    private func bind(_ view: NativeGamepadCanvasView) {
+        view.onMaskChanged = onMaskChanged
+        view.onMenuTapped = onMenuTapped
+        view.onToggleFastForward = onToggleFastForward
+        view.onDragElement = onDragElement
+        view.updateConfiguration(
             geometry: geometry,
             skin: skin,
+            buttonStyle: buttonStyle,
             buttonOpacity: buttonOpacity,
             hapticsEnabled: hapticsEnabled,
             hapticStrength: hapticStrength,
-            isEditingLayout: isEditingLayout
+            isEditingLayout: isEditingLayout,
+            fastForwardActive: fastForwardActive,
+            coopConnected: coopConnected
         )
     }
 }
 
 final class NativeGamepadCanvasView: UIView {
-    // Bit positions match legend::DsButtonBit in MelonDSiOSBridge.h
     private static let bitA: UInt32      = 1 << 0
     private static let bitB: UInt32      = 1 << 1
     private static let bitSelect: UInt32 = 1 << 2
@@ -59,28 +64,40 @@ final class NativeGamepadCanvasView: UIView {
     private static let bitY: UInt32      = 1 << 11
 
     var onMaskChanged: ((UInt32) -> Void)?
+    var onMenuTapped: (() -> Void)?
+    var onToggleFastForward: (() -> Void)?
     var onDragElement: ((DraggableLayoutElement, CGFloat, CGFloat) -> Void)?
 
     private var consoleGeometry: ComputedConsoleGeometry?
-    private var skin: ConsoleSkinTheme = .obsidianCyber
-    private var buttonOpacity: CGFloat = 0.90
+    private var skin: ConsoleSkinTheme = .blackKyurem
+    private var buttonStyle: ControllerButtonStyle = .dsiMatte3D
+    private var buttonOpacity: CGFloat = 0.98
     private var hapticsEnabled: Bool = true
     private var hapticStrength: Int = 1
     private var isEditingLayout: Bool = false
+    private var fastForwardActive: Bool = false
+    private var coopConnected: Bool = false
 
     private var activeTouches = Set<UITouch>()
     private var touchMask: UInt32 = 0
     private var hardwareMask: UInt32 = 0
     private var combinedMask: UInt32 = 0
+    private var menuPressed = false
+    private var ffPressed = false
 
-    // Live Drag Mode tracking
     private var draggingTouch: UITouch?
     private var draggingElement: DraggableLayoutElement?
     private var lastDragPoint: CGPoint = .zero
 
-    private var lightImpact = UIImpactFeedbackGenerator(style: .light)
-    private var mediumImpact = UIImpactFeedbackGenerator(style: .medium)
-    private var rigidImpact = UIImpactFeedbackGenerator(style: .rigid)
+    private let lightImpact = UIImpactFeedbackGenerator(style: .light)
+    private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+    private let rigidImpact = UIImpactFeedbackGenerator(style: .rigid)
+
+    // Genuine melonDS template sprites loaded once from Assets.xcassets
+    private lazy var melonDpadImage: UIImage? = UIImage(named: "MelonDPad")?.withRenderingMode(.alwaysTemplate)
+    private lazy var melonAbxyImage: UIImage? = UIImage(named: "MelonABXY")?.withRenderingMode(.alwaysTemplate)
+    private lazy var melonLImage: UIImage? = UIImage(named: "MelonL")?.withRenderingMode(.alwaysTemplate)
+    private lazy var melonRImage: UIImage? = UIImage(named: "MelonR")?.withRenderingMode(.alwaysTemplate)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -103,28 +120,39 @@ final class NativeGamepadCanvasView: UIView {
     func updateConfiguration(
         geometry: ComputedConsoleGeometry,
         skin: ConsoleSkinTheme,
+        buttonStyle: ControllerButtonStyle,
         buttonOpacity: Double,
         hapticsEnabled: Bool,
         hapticStrength: Int,
-        isEditingLayout: Bool
+        isEditingLayout: Bool,
+        fastForwardActive: Bool,
+        coopConnected: Bool
     ) {
         let changed =
             self.consoleGeometry != geometry ||
             self.skin != skin ||
+            self.buttonStyle != buttonStyle ||
             abs(self.buttonOpacity - CGFloat(buttonOpacity)) > 0.005 ||
-            self.isEditingLayout != isEditingLayout
+            self.isEditingLayout != isEditingLayout ||
+            self.fastForwardActive != fastForwardActive ||
+            self.coopConnected != coopConnected
 
         self.consoleGeometry = geometry
         self.skin = skin
-        self.buttonOpacity = CGFloat(min(max(buttonOpacity, 0.20), 1.0))
+        self.buttonStyle = buttonStyle
+        self.buttonOpacity = CGFloat(min(max(buttonOpacity, 0.25), 1.0))
         self.hapticsEnabled = hapticsEnabled
         self.hapticStrength = hapticStrength
+        self.fastForwardActive = fastForwardActive
+        self.coopConnected = coopConnected
 
         if self.isEditingLayout != isEditingLayout {
             self.isEditingLayout = isEditingLayout
             activeTouches.removeAll()
             draggingTouch = nil
             draggingElement = nil
+            menuPressed = false
+            ffPressed = false
             if touchMask != 0 {
                 touchMask = 0
                 emitCombinedMaskIfNeeded(previousMask: combinedMask)
@@ -136,16 +164,18 @@ final class NativeGamepadCanvasView: UIView {
         }
     }
 
-    // Pass-through hit testing: in Play Mode, touches outside control hit zones go straight to Bottom DS Touch Screen!
+    // Pass-through hit testing: touches inside DS Bottom Screen pass straight to DualScreenHostView for pixel-exact Stylus!
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         guard let geo = consoleGeometry else { return false }
         if isEditingLayout {
             return hitTestEditableElement(at: point, geo: geo) != nil
         }
+        if geo.menuFrame.insetBy(dx: -8, dy: -8).contains(point) { return true }
+        if geo.fastForwardFrame.insetBy(dx: -8, dy: -8).contains(point) { return true }
         return evaluateMaskForSinglePoint(point, geo: geo) != 0
     }
 
-    // MARK: - Multi-Touch Play Mode & Live Drag Mode
+    // MARK: - Touch Handling (0ms Native UIKit Multi-Touch)
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let geo = consoleGeometry else { return }
@@ -164,6 +194,19 @@ final class NativeGamepadCanvasView: UIView {
         }
 
         for t in touches {
+            let pt = t.location(in: self)
+            if geo.menuFrame.insetBy(dx: -8, dy: -8).contains(pt) {
+                menuPressed = true
+                triggerHaptic()
+                setNeedsDisplay()
+                continue
+            }
+            if geo.fastForwardFrame.insetBy(dx: -8, dy: -8).contains(pt) {
+                ffPressed = true
+                triggerHaptic()
+                setNeedsDisplay()
+                continue
+            }
             activeTouches.insert(t)
         }
         recomputeTouchMask()
@@ -186,6 +229,7 @@ final class NativeGamepadCanvasView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let geo = consoleGeometry else { return }
         if isEditingLayout {
             if let dt = draggingTouch, touches.contains(dt) {
                 draggingTouch = nil
@@ -194,26 +238,54 @@ final class NativeGamepadCanvasView: UIView {
             }
             return
         }
+
         for t in touches {
+            let pt = t.location(in: self)
+            if menuPressed && geo.menuFrame.insetBy(dx: -14, dy: -14).contains(pt) {
+                menuPressed = false
+                setNeedsDisplay()
+                onMenuTapped?()
+                continue
+            }
+            if ffPressed && geo.fastForwardFrame.insetBy(dx: -14, dy: -14).contains(pt) {
+                ffPressed = false
+                setNeedsDisplay()
+                onToggleFastForward?()
+                continue
+            }
             activeTouches.remove(t)
+        }
+        if menuPressed || ffPressed {
+            menuPressed = false
+            ffPressed = false
+            setNeedsDisplay()
         }
         recomputeTouchMask()
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        touchesEnded(touches, with: event)
+        menuPressed = false
+        ffPressed = false
+        if isEditingLayout {
+            draggingTouch = nil
+            draggingElement = nil
+            setNeedsDisplay()
+            return
+        }
+        for t in touches { activeTouches.remove(t) }
+        recomputeTouchMask()
+        setNeedsDisplay()
     }
 
     private func recomputeTouchMask() {
         guard let geo = consoleGeometry else { return }
-        let oldCombined = combinedMask
-        var newTouchMask: UInt32 = 0
+        let old = combinedMask
+        var nextTouch: UInt32 = 0
         for touch in activeTouches {
-            let pt = touch.location(in: self)
-            newTouchMask |= evaluateMaskForSinglePoint(pt, geo: geo)
+            nextTouch |= evaluateMaskForSinglePoint(touch.location(in: self), geo: geo)
         }
-        touchMask = newTouchMask
-        emitCombinedMaskIfNeeded(previousMask: oldCombined)
+        touchMask = nextTouch
+        emitCombinedMaskIfNeeded(previousMask: old)
     }
 
     private func emitCombinedMaskIfNeeded(previousMask: UInt32) {
@@ -232,58 +304,51 @@ final class NativeGamepadCanvasView: UIView {
     private func triggerHaptic() {
         guard hapticsEnabled else { return }
         switch hapticStrength {
-        case 0:
-            lightImpact.impactOccurred(intensity: 0.55)
-        case 2:
-            rigidImpact.impactOccurred(intensity: 0.95)
-        default:
-            mediumImpact.impactOccurred(intensity: 0.72)
+        case 0: lightImpact.impactOccurred(intensity: 0.50)
+        case 2: rigidImpact.impactOccurred(intensity: 0.92)
+        default: mediumImpact.impactOccurred(intensity: 0.72)
         }
     }
 
-    // MARK: - Forgiving Ergonomic Hit-Zone Math (8-Way D-Pad + ABXY Chords + Bumpers)
+    // MARK: - Ergonomic Hit Zones
 
-    private func abxyCenters(geo: ComputedConsoleGeometry) -> [(bit: UInt32, label: String, center: CGPoint, accent: UIColor)] {
-        let spread = geo.abxyRadius * 0.64
+    private func abxyCenters(geo: ComputedConsoleGeometry) -> [(bit: UInt32, label: String, center: CGPoint, snesColor: UIColor)] {
+        let spread = geo.abxyRadius * 0.65
         let c = geo.abxyCenter
         return [
-            (Self.bitX, "X", CGPoint(x: c.x, y: c.y - spread), UIColor(red: 0.30, green: 0.65, blue: 1.00, alpha: 1)),
-            (Self.bitB, "B", CGPoint(x: c.x, y: c.y + spread), UIColor(red: 1.00, green: 0.78, blue: 0.22, alpha: 1)),
-            (Self.bitY, "Y", CGPoint(x: c.x - spread, y: c.y), UIColor(red: 0.24, green: 0.88, blue: 0.58, alpha: 1)),
-            (Self.bitA, "A", CGPoint(x: c.x + spread, y: c.y), UIColor(red: 1.00, green: 0.34, blue: 0.38, alpha: 1)),
+            (Self.bitX, "X", CGPoint(x: c.x, y: c.y - spread), UIColor(red: 0.16, green: 0.48, blue: 0.96, alpha: 1)),
+            (Self.bitB, "B", CGPoint(x: c.x, y: c.y + spread), UIColor(red: 0.96, green: 0.72, blue: 0.10, alpha: 1)),
+            (Self.bitY, "Y", CGPoint(x: c.x - spread, y: c.y), UIColor(red: 0.12, green: 0.72, blue: 0.42, alpha: 1)),
+            (Self.bitA, "A", CGPoint(x: c.x + spread, y: c.y), UIColor(red: 0.92, green: 0.22, blue: 0.26, alpha: 1)),
         ]
     }
 
     private func evaluateMaskForSinglePoint(_ pt: CGPoint, geo: ComputedConsoleGeometry) -> UInt32 {
         var mask: UInt32 = 0
 
-        // 1. 8-Way Sculpted D-Pad (generous 1.32x outer halo, small 0.16x center deadzone)
+        // 1. 8-Way D-Pad with forgiving outer halo
         let dx = pt.x - geo.dpadCenter.x
         let dy = pt.y - geo.dpadCenter.y
         let dist = hypot(dx, dy)
-        let dpadOuter = geo.dpadRadius * 1.34
-        let dpadDeadzone = geo.dpadRadius * 0.16
-        if dist <= dpadOuter && dist >= dpadDeadzone {
-            let angle = atan2(dy, dx) * 180.0 / .pi // -180..180
-            // 8 sectors with 22.5° half-width for smooth cardinal + diagonal thumb sliding
+        if dist <= geo.dpadRadius * 1.32 && dist >= geo.dpadRadius * 0.14 {
+            let angle = atan2(dy, dx) * 180.0 / .pi
             if angle >= -67.5 && angle <= 67.5 { mask |= Self.bitRight }
             if angle >= 112.5 || angle <= -112.5 { mask |= Self.bitLeft }
             if angle >= -157.5 && angle <= -22.5 { mask |= Self.bitUp }
             if angle >= 22.5 && angle <= 157.5 { mask |= Self.bitDown }
         }
 
-        // 2. ABXY Diamond (1.36x generous radius per button -> allows instant taps & thumb-roll chords like B+A)
+        // 2. Large ABXY Diamond with chord support
         let faceButtons = abxyCenters(geo: geo)
-        let hitR = geo.abxyButtonRadius * 1.36
-        var hitAnyFace = false
+        let hitR = geo.abxyButtonRadius * 1.32
+        var hitAny = false
         for fb in faceButtons {
             if hypot(pt.x - fb.center.x, pt.y - fb.center.y) <= hitR {
                 mask |= fb.bit
-                hitAnyFace = true
+                hitAny = true
             }
         }
-        // Fallback inside ABXY diamond ring: snap to nearest face button so taps in center gap still register!
-        if !hitAnyFace && hypot(pt.x - geo.abxyCenter.x, pt.y - geo.abxyCenter.y) <= geo.abxyRadius * 1.24 {
+        if !hitAny && hypot(pt.x - geo.abxyCenter.x, pt.y - geo.abxyCenter.y) <= geo.abxyRadius * 1.20 {
             if let nearest = faceButtons.min(by: {
                 hypot(pt.x - $0.center.x, pt.y - $0.center.y) < hypot(pt.x - $1.center.x, pt.y - $1.center.y)
             }) {
@@ -291,18 +356,17 @@ final class NativeGamepadCanvasView: UIView {
             }
         }
 
-        // 3. Shoulders L / R & START / SELECT (expanded by 10pt touch margin)
+        // 3. Shoulders L/R & SELECT/START
         if geo.lFrame.insetBy(dx: -10, dy: -10).contains(pt) { mask |= Self.bitL }
         if geo.rFrame.insetBy(dx: -10, dy: -10).contains(pt) { mask |= Self.bitR }
         if geo.selectFrame.insetBy(dx: -8, dy: -10).contains(pt) { mask |= Self.bitSelect }
         if geo.startFrame.insetBy(dx: -8, dy: -10).contains(pt) { mask |= Self.bitStart }
-
         return mask
     }
 
     private func hitTestEditableElement(at pt: CGPoint, geo: ComputedConsoleGeometry) -> DraggableLayoutElement? {
-        if hypot(pt.x - geo.dpadCenter.x, pt.y - geo.dpadCenter.y) <= geo.dpadRadius * 1.18 { return .dpad }
-        if hypot(pt.x - geo.abxyCenter.x, pt.y - geo.abxyCenter.y) <= geo.abxyRadius * 1.18 { return .abxy }
+        if hypot(pt.x - geo.dpadCenter.x, pt.y - geo.dpadCenter.y) <= geo.dpadRadius * 1.15 { return .dpad }
+        if hypot(pt.x - geo.abxyCenter.x, pt.y - geo.abxyCenter.y) <= geo.abxyRadius * 1.15 { return .abxy }
         if geo.lFrame.insetBy(dx: -10, dy: -10).contains(pt) { return .shoulderL }
         if geo.rFrame.insetBy(dx: -10, dy: -10).contains(pt) { return .shoulderR }
         if geo.startSelectBounds.insetBy(dx: -8, dy: -8).contains(pt) { return .startSelect }
@@ -311,27 +375,15 @@ final class NativeGamepadCanvasView: UIView {
         return nil
     }
 
-    // MARK: - Hardware GameController (Backbone / Xbox / PlayStation / MFi)
+    // MARK: - Hardware GameController (Xbox / PS5 / Backbone MFi)
 
     private func setupHardwareControllerObservers() {
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleControllersChanged),
-            name: .GCControllerDidConnect,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleControllersChanged),
-            name: .GCControllerDidDisconnect,
-            object: nil
-        )
+        NotificationCenter.default.addObserver(self, selector: #selector(handleControllersChanged), name: .GCControllerDidConnect, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleControllersChanged), name: .GCControllerDidDisconnect, object: nil)
         attachHardwareControllers()
     }
 
-    @objc private func handleControllersChanged() {
-        attachHardwareControllers()
-    }
+    @objc private func handleControllersChanged() { attachHardwareControllers() }
 
     private func attachHardwareControllers() {
         for controller in GCController.controllers() {
@@ -339,8 +391,8 @@ final class NativeGamepadCanvasView: UIView {
             gp.valueChangedHandler = { [weak self] pad, _ in
                 guard let self = self else { return }
                 var m: UInt32 = 0
-                if pad.buttonB.isPressed { m |= Self.bitA } // Nintendo east = A
-                if pad.buttonA.isPressed { m |= Self.bitB } // Nintendo south = B
+                if pad.buttonB.isPressed { m |= Self.bitA }
+                if pad.buttonA.isPressed { m |= Self.bitB }
                 if pad.buttonY.isPressed { m |= Self.bitX }
                 if pad.buttonX.isPressed { m |= Self.bitY }
                 if pad.leftShoulder.isPressed { m |= Self.bitL }
@@ -351,7 +403,6 @@ final class NativeGamepadCanvasView: UIView {
                 if pad.dpad.down.isPressed || pad.leftThumbstick.yAxis.value < -0.35 { m |= Self.bitDown }
                 if pad.dpad.left.isPressed || pad.leftThumbstick.xAxis.value < -0.35 { m |= Self.bitLeft }
                 if pad.dpad.right.isPressed || pad.leftThumbstick.xAxis.value > 0.35 { m |= Self.bitRight }
-
                 DispatchQueue.main.async {
                     let old = self.combinedMask
                     self.hardwareMask = m
@@ -361,20 +412,33 @@ final class NativeGamepadCanvasView: UIView {
         }
     }
 
-    // MARK: - Hardware-Grade Vector Drawing
+    // MARK: - Molded Handheld Console Faceplate & 5 Button Styles Rendering
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), let geo = consoleGeometry else { return }
 
-        ctx.saveGState()
-        ctx.setAlpha(isEditingLayout ? max(buttonOpacity, 0.85) : buttonOpacity)
+        // 1. Draw physical molded DS console faceplate + hinge LEDs (for Hardware Shell styles)
+        if !geo.isImmersive && buttonStyle.drawsConsoleShellFaceplate {
+            drawConsoleShell(ctx: ctx, geo: geo)
+        }
 
-        drawDPad(ctx: ctx, geo: geo)
-        drawABXY(ctx: ctx, geo: geo)
-        drawCapsuleButton(ctx: ctx, frame: geo.lFrame, title: "L", active: (combinedMask & Self.bitL) != 0, fontSize: 13)
-        drawCapsuleButton(ctx: ctx, frame: geo.rFrame, title: "R", active: (combinedMask & Self.bitR) != 0, fontSize: 13)
-        drawCapsuleButton(ctx: ctx, frame: geo.selectFrame, title: "SELECT", active: (combinedMask & Self.bitSelect) != 0, fontSize: 9.5)
-        drawCapsuleButton(ctx: ctx, frame: geo.startFrame, title: "START", active: (combinedMask & Self.bitStart) != 0, fontSize: 9.5)
+        // 2. Draw Controller Cluster in chosen Button Style
+        ctx.saveGState()
+        ctx.setAlpha(isEditingLayout ? max(buttonOpacity, 0.90) : buttonOpacity)
+
+        if buttonStyle == .melonAuthentic {
+            drawMelonAuthenticControls(ctx: ctx, geo: geo)
+        } else {
+            drawSculptedDPad(ctx: ctx, geo: geo)
+            drawSculptedABXY(ctx: ctx, geo: geo)
+            drawShoulderTrigger(ctx: ctx, frame: geo.lFrame, title: "L", isLeft: true, active: (combinedMask & Self.bitL) != 0)
+            drawShoulderTrigger(ctx: ctx, frame: geo.rFrame, title: "R", isLeft: false, active: (combinedMask & Self.bitR) != 0)
+        }
+
+        drawSystemPill(ctx: ctx, frame: geo.selectFrame, title: "SELECT", active: (combinedMask & Self.bitSelect) != 0, highlightColor: nil)
+        drawSystemPill(ctx: ctx, frame: geo.startFrame, title: "START", active: (combinedMask & Self.bitStart) != 0, highlightColor: nil)
+        drawSystemPill(ctx: ctx, frame: geo.menuFrame, title: "MENU", active: menuPressed, highlightColor: skin.accentUIColor)
+        drawSystemPill(ctx: ctx, frame: geo.fastForwardFrame, title: fastForwardActive ? "FF ON" : "FF", active: ffPressed || fastForwardActive, highlightColor: UIColor.systemOrange)
 
         ctx.restoreGState()
 
@@ -383,148 +447,400 @@ final class NativeGamepadCanvasView: UIView {
         }
     }
 
-    private func drawDPad(ctx: CGContext, geo: ComputedConsoleGeometry) {
+    private func drawVerticalGradient(ctx: CGContext, rect: CGRect, top: UIColor, bottom: UIColor, clipPath: CGPath? = nil) {
+        ctx.saveGState()
+        if let clipPath {
+            ctx.addPath(clipPath)
+            ctx.clip()
+        } else {
+            ctx.clip(to: rect)
+        }
+        let colors = [top.cgColor, bottom.cgColor] as CFArray
+        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+            ctx.drawLinearGradient(grad, start: CGPoint(x: rect.midX, y: rect.minY), end: CGPoint(x: rect.midX, y: rect.maxY), options: [])
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawConsoleShell(ctx: CGContext, geo: ComputedConsoleGeometry) {
+        // DS Hinge Seam with green Power LED & cyan Co-op Wireless LED
+        if !geo.hingeFrame.isEmpty {
+            ctx.setFillColor(skin.hingeUIColor.cgColor)
+            ctx.fill(geo.hingeFrame)
+            if !geo.isLandscape && geo.hingeFrame.height >= 3 {
+                let ledY = geo.hingeFrame.midY - 1.5
+                ctx.setFillColor(UIColor.systemGreen.cgColor)
+                ctx.fillEllipse(in: CGRect(x: geo.containerSize.width - 28, y: ledY, width: 3.5, height: 3.5))
+                ctx.setFillColor((coopConnected ? skin.accentUIColor : UIColor.white.withAlphaComponent(0.22)).cgColor)
+                ctx.fillEllipse(in: CGRect(x: geo.containerSize.width - 18, y: ledY, width: 3.5, height: 3.5))
+            }
+        }
+
+        // Portrait Molded Bottom Console Deck
+        if !geo.deckFaceplateFrame.isEmpty {
+            let deck = geo.deckFaceplateFrame
+            drawVerticalGradient(ctx: ctx, rect: deck, top: skin.shellTopUIColor, bottom: skin.shellBottomUIColor)
+
+            // Crisp top specular hardware bezel lip
+            ctx.setFillColor((skin.isLightShell ? UIColor.white : UIColor.white.withAlphaComponent(0.14)).cgColor)
+            ctx.fill(CGRect(x: deck.minX, y: deck.minY, width: deck.width, height: 1.2))
+
+            // Authentic DS Lite / DSi subtle stereo speaker micro-dots on left & right of center console buttons
+            let dotColor = (skin.isLightShell ? UIColor.black.withAlphaComponent(0.22) : UIColor.black.withAlphaComponent(0.45)).cgColor
+            ctx.setFillColor(dotColor)
+            let dotY = geo.menuFrame.maxY + 18
+            for side in [-1.0, 1.0] {
+                let baseX = geo.containerSize.width * 0.5 + CGFloat(side) * 20
+                for row in 0..<2 {
+                    for col in 0..<3 {
+                        let dx = baseX + CGFloat(col - 1) * 5.5
+                        let dy = dotY + CGFloat(row) * 5.5
+                        ctx.fillEllipse(in: CGRect(x: dx - 1.3, y: dy - 1.3, width: 2.6, height: 2.6))
+                    }
+                }
+            }
+        }
+
+        // Landscape Symmetric Molded Left & Right Grip Wings
+        for wing in [geo.leftWingFrame, geo.rightWingFrame] where !wing.isEmpty {
+            drawVerticalGradient(ctx: ctx, rect: wing, top: skin.shellTopUIColor, bottom: skin.shellBottomUIColor)
+            ctx.setFillColor(UIColor.white.withAlphaComponent(skin.isLightShell ? 0.5 : 0.10).cgColor)
+            let edgeX = (wing.minX == 0) ? (wing.maxX - 1.2) : wing.minX
+            ctx.fill(CGRect(x: edgeX, y: wing.minY, width: 1.2, height: wing.height))
+        }
+    }
+
+    // MARK: - Unified Single-Piece Cross Path (Zero Overlapping Rectangle Seam!)
+
+    private func unifiedCrossPath(center c: CGPoint, radius r: CGFloat, armHalf a: CGFloat, corner cr: CGFloat) -> CGPath {
+        // 12-vertex clockwise polygon for a clean Nintendo DS cross with rounded outer corners
+        let pts: [CGPoint] = [
+            CGPoint(x: c.x - a, y: c.y - r),
+            CGPoint(x: c.x + a, y: c.y - r),
+            CGPoint(x: c.x + a, y: c.y - a),
+            CGPoint(x: c.x + r, y: c.y - a),
+            CGPoint(x: c.x + r, y: c.y + a),
+            CGPoint(x: c.x + a, y: c.y + a),
+            CGPoint(x: c.x + a, y: c.y + r),
+            CGPoint(x: c.x - a, y: c.y + r),
+            CGPoint(x: c.x - a, y: c.y + a),
+            CGPoint(x: c.x - r, y: c.y + a),
+            CGPoint(x: c.x - r, y: c.y - a),
+            CGPoint(x: c.x - a, y: c.y - a),
+        ]
+        let path = CGMutablePath()
+        let count = pts.count
+        for i in 0..<count {
+            let prev = pts[(i + count - 1) % count]
+            let curr = pts[i]
+            let next = pts[(i + 1) % count]
+            let rad = (i % 3 == 2) ? (cr * 0.45) : cr // tighter inner concave corner, smooth outer arm corners
+            if i == 0 {
+                let mid = CGPoint(x: (prev.x + curr.x) * 0.5, y: (prev.y + curr.y) * 0.5)
+                path.move(to: mid)
+            }
+            path.addArc(tangent1End: curr, tangent2End: next, radius: rad)
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    private func drawSculptedDPad(ctx: CGContext, geo: ComputedConsoleGeometry) {
         let c = geo.dpadCenter
         let r = geo.dpadRadius
-        let armThick = r * 0.64
-        let halfArm = armThick * 0.5
-        let corner: CGFloat = 10
+        let armHalf = r * 0.34
+        let crossPath = unifiedCrossPath(center: c, radius: r, armHalf: armHalf, corner: 8.5)
+        let crossRect = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
 
-        // Subtle circular recessed socket behind cross
-        let socketRect = CGRect(x: c.x - r * 1.06, y: c.y - r * 1.06, width: r * 2.12, height: r * 2.12)
-        ctx.setFillColor(UIColor.black.withAlphaComponent(0.28).cgColor)
-        ctx.fillEllipse(in: socketRect)
-        ctx.setStrokeColor(skin.padStrokeUIColor.withAlphaComponent(0.18).cgColor)
-        ctx.setLineWidth(1.0)
-        ctx.strokeEllipse(in: socketRect)
-
-        // Combined Cross Path
-        let hRect = CGRect(x: c.x - r, y: c.y - halfArm, width: r * 2, height: armThick)
-        let vRect = CGRect(x: c.x - halfArm, y: c.y - r, width: armThick, height: r * 2)
-        let hPath = UIBezierPath(roundedRect: hRect, cornerRadius: corner)
-        let vPath = UIBezierPath(roundedRect: vRect, cornerRadius: corner)
-
-        ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: 4), blur: 10, color: UIColor.black.withAlphaComponent(0.45).cgColor)
-        ctx.setFillColor(skin.padFillUIColor.cgColor)
-        hPath.fill()
-        vPath.fill()
-        ctx.restoreGState()
-
-        ctx.setStrokeColor(skin.padStrokeUIColor.cgColor)
-        ctx.setLineWidth(1.2)
-        hPath.stroke()
-        vPath.stroke()
-
-        // Active directional glow segments
-        let armLen = r - halfArm * 0.55
-        let dirs: [(UInt32, CGRect, CGPoint, CGFloat)] = [
-            (Self.bitUp, CGRect(x: c.x - halfArm + 3, y: c.y - r + 3, width: armThick - 6, height: armLen), CGPoint(x: c.x, y: c.y - r * 0.66), -.pi / 2),
-            (Self.bitDown, CGRect(x: c.x - halfArm + 3, y: c.y + halfArm * 0.55 - 3, width: armThick - 6, height: armLen), CGPoint(x: c.x, y: c.y + r * 0.66), .pi / 2),
-            (Self.bitLeft, CGRect(x: c.x - r + 3, y: c.y - halfArm + 3, width: armLen, height: armThick - 6), CGPoint(x: c.x - r * 0.66, y: c.y), .pi),
-            (Self.bitRight, CGRect(x: c.x + halfArm * 0.55 - 3, y: c.y - halfArm + 3, width: armLen, height: armThick - 6), CGPoint(x: c.x + r * 0.66, y: c.y), 0),
-        ]
-
-        for (bit, segRect, arrowCenter, angle) in dirs {
-            let active = (combinedMask & bit) != 0
-            if active {
-                let glowPath = UIBezierPath(roundedRect: segRect, cornerRadius: 7)
-                ctx.setFillColor(skin.accentUIColor.withAlphaComponent(0.45).cgColor)
-                glowPath.fill()
-            }
-            // Directional triangle chevron
+        // Deep recessed socket well under D-Pad (no ugly wireframe circle!)
+        let wellPath = unifiedCrossPath(center: c, radius: r + 3.5, armHalf: armHalf + 3.5, corner: 10.5)
+        if buttonStyle != .frostedGlass {
             ctx.saveGState()
-            ctx.translateBy(x: arrowCenter.x, y: arrowCenter.y)
-            ctx.rotate(by: angle)
-            let tri = UIBezierPath()
-            let s: CGFloat = r * 0.12
-            tri.move(to: CGPoint(x: s, y: 0))
-            tri.addLine(to: CGPoint(x: -s * 0.7, y: -s * 0.85))
-            tri.addLine(to: CGPoint(x: -s * 0.7, y: s * 0.85))
-            tri.close()
-            ctx.setFillColor((active ? UIColor.white : UIColor.white.withAlphaComponent(0.45)).cgColor)
-            tri.fill()
+            ctx.addPath(wellPath)
+            ctx.setFillColor(skin.wellUIColor.cgColor)
+            ctx.fillPath()
             ctx.restoreGState()
         }
 
-        // Center pivot dimple
-        let pivotR = r * 0.18
+        // Fill body based on Button Style
+        switch buttonStyle {
+        case .frostedGlass:
+            ctx.saveGState()
+            ctx.addPath(crossPath)
+            ctx.setFillColor(UIColor.white.withAlphaComponent(0.18).cgColor)
+            ctx.fillPath()
+            ctx.addPath(crossPath)
+            ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.42).cgColor)
+            ctx.setLineWidth(1.4)
+            ctx.strokePath()
+            ctx.restoreGState()
+
+        case .cyberNeon:
+            ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: 10, color: skin.accentUIColor.withAlphaComponent(0.45).cgColor)
+            ctx.addPath(crossPath)
+            ctx.setFillColor(UIColor(white: 0.05, alpha: 0.94).cgColor)
+            ctx.fillPath()
+            ctx.addPath(crossPath)
+            ctx.setStrokeColor(skin.accentUIColor.cgColor)
+            ctx.setLineWidth(1.8)
+            ctx.strokePath()
+            ctx.restoreGState()
+
+        default:
+            // DSi Matte 3D & SNES 4-Color 3D molded cross
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: 3), blur: 6, color: UIColor.black.withAlphaComponent(0.38).cgColor)
+            ctx.addPath(crossPath)
+            ctx.setFillColor(skin.buttonBottomUIColor.cgColor)
+            ctx.fillPath()
+            ctx.restoreGState()
+
+            drawVerticalGradient(ctx: ctx, rect: crossRect, top: skin.buttonTopUIColor, bottom: skin.buttonBottomUIColor, clipPath: crossPath)
+            ctx.saveGState()
+            ctx.addPath(crossPath)
+            ctx.setStrokeColor((skin.isLightShell ? UIColor.black.withAlphaComponent(0.14) : UIColor.white.withAlphaComponent(0.16)).cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        // Authentic Nintendo DSi / DS Lite directional ridge bars (illuminated on active press!)
+        let barThick = max(4.0, r * 0.082)
+        let barLen = r * 0.34
+        let armOffset = r * 0.62
+        let bars: [(UInt32, CGRect)] = [
+            (Self.bitUp, CGRect(x: c.x - barThick * 0.5, y: c.y - armOffset - barLen * 0.5, width: barThick, height: barLen)),
+            (Self.bitDown, CGRect(x: c.x - barThick * 0.5, y: c.y + armOffset - barLen * 0.5, width: barThick, height: barLen)),
+            (Self.bitLeft, CGRect(x: c.x - armOffset - barLen * 0.5, y: c.y - barThick * 0.5, width: barLen, height: barThick)),
+            (Self.bitRight, CGRect(x: c.x + armOffset - barLen * 0.5, y: c.y - barThick * 0.5, width: barLen, height: barThick)),
+        ]
+
+        for (bit, barRect) in bars {
+            let active = (combinedMask & bit) != 0
+            let barPath = UIBezierPath(roundedRect: barRect, cornerRadius: barThick * 0.5)
+            ctx.saveGState()
+            if active {
+                ctx.setShadow(offset: .zero, blur: 10, color: skin.accentUIColor.cgColor)
+                ctx.setFillColor(skin.accentUIColor.cgColor)
+            } else {
+                let idleCol = skin.isLightShell ? UIColor.black.withAlphaComponent(0.28) : UIColor.white.withAlphaComponent(0.50)
+                ctx.setFillColor(idleCol.cgColor)
+            }
+            barPath.fill()
+            ctx.restoreGState()
+        }
+
+        // Subtle concave center thumb pivot
+        let pivotR = armHalf * 0.42
         let pivotRect = CGRect(x: c.x - pivotR, y: c.y - pivotR, width: pivotR * 2, height: pivotR * 2)
-        ctx.setFillColor(UIColor.black.withAlphaComponent(0.32).cgColor)
+        ctx.setFillColor((skin.isLightShell ? UIColor.black.withAlphaComponent(0.08) : UIColor.black.withAlphaComponent(0.26)).cgColor)
         ctx.fillEllipse(in: pivotRect)
     }
 
-    private func drawABXY(ctx: CGContext, geo: ComputedConsoleGeometry) {
-        let c = geo.abxyCenter
-        let r = geo.abxyRadius
-        // Soft diamond base ring
-        let baseRect = CGRect(x: c.x - r * 1.06, y: c.y - r * 1.06, width: r * 2.12, height: r * 2.12)
-        ctx.setFillColor(UIColor.black.withAlphaComponent(0.24).cgColor)
-        ctx.fillEllipse(in: baseRect)
-        ctx.setStrokeColor(skin.padStrokeUIColor.withAlphaComponent(0.16).cgColor)
-        ctx.setLineWidth(1.0)
-        ctx.strokeEllipse(in: baseRect)
-
+    private func drawSculptedABXY(ctx: CGContext, geo: ComputedConsoleGeometry) {
         for fb in abxyCenters(geo: geo) {
             let active = (combinedMask & fb.bit) != 0
-            let br = geo.abxyButtonRadius * (active ? 0.93 : 1.0)
+            let baseR = geo.abxyButtonRadius
+            let br = baseR * (active ? 0.93 : 1.0)
+            let wellRect = CGRect(x: fb.center.x - baseR - 2.5, y: fb.center.y - baseR - 2.5, width: (baseR + 2.5) * 2, height: (baseR + 2.5) * 2)
             let rect = CGRect(x: fb.center.x - br, y: fb.center.y - br, width: br * 2, height: br * 2)
 
-            ctx.saveGState()
-            if active {
-                ctx.setShadow(offset: .zero, blur: 14, color: fb.accent.withAlphaComponent(0.85).cgColor)
-                ctx.setFillColor(fb.accent.withAlphaComponent(0.82).cgColor)
-            } else {
-                ctx.setShadow(offset: CGSize(width: 0, height: 3), blur: 8, color: UIColor.black.withAlphaComponent(0.45).cgColor)
-                ctx.setFillColor(skin.padFillUIColor.cgColor)
+            if buttonStyle != .frostedGlass {
+                ctx.setFillColor(skin.wellUIColor.cgColor)
+                ctx.fillEllipse(in: wellRect)
             }
-            ctx.fillEllipse(in: rect)
-            ctx.restoreGState()
 
-            ctx.setStrokeColor((active ? UIColor.white : fb.accent.withAlphaComponent(0.70)).cgColor)
-            ctx.setLineWidth(active ? 2.0 : 1.5)
-            ctx.strokeEllipse(in: rect.insetBy(dx: 0.75, dy: 0.75))
+            var labelColor = skin.buttonLabelUIColor
+            switch buttonStyle {
+            case .snesColor3D:
+                let topCol = active ? fb.snesColor : fb.snesColor.withAlphaComponent(0.95)
+                let botCol = fb.snesColor.withAlphaComponent(0.68)
+                let clip = UIBezierPath(ovalIn: rect).cgPath
+                ctx.saveGState()
+                ctx.setShadow(offset: CGSize(width: 0, height: active ? 1 : 3), blur: active ? 10 : 6, color: (active ? fb.snesColor : UIColor.black.withAlphaComponent(0.45)).cgColor)
+                ctx.setFillColor(topCol.cgColor)
+                ctx.fillEllipse(in: rect)
+                ctx.restoreGState()
+                drawVerticalGradient(ctx: ctx, rect: rect, top: topCol, bottom: botCol, clipPath: clip)
+                // Glossy top crescent highlight
+                ctx.setFillColor(UIColor.white.withAlphaComponent(0.24).cgColor)
+                ctx.fillEllipse(in: CGRect(x: rect.minX + br * 0.35, y: rect.minY + br * 0.14, width: br * 1.3, height: br * 0.6))
+                labelColor = .white
 
-            let font = UIFont.systemFont(ofSize: max(13, br * 0.74), weight: .bold)
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: active ? UIColor.white : fb.accent,
-            ]
+            case .frostedGlass:
+                ctx.setFillColor((active ? skin.accentUIColor.withAlphaComponent(0.65) : UIColor.white.withAlphaComponent(0.18)).cgColor)
+                ctx.fillEllipse(in: rect)
+                ctx.setStrokeColor(UIColor.white.withAlphaComponent(active ? 0.95 : 0.45).cgColor)
+                ctx.setLineWidth(1.4)
+                ctx.strokeEllipse(in: rect.insetBy(dx: 0.7, dy: 0.7))
+                labelColor = .white
+
+            case .cyberNeon:
+                ctx.saveGState()
+                ctx.setShadow(offset: .zero, blur: active ? 14 : 7, color: fb.snesColor.withAlphaComponent(0.85).cgColor)
+                ctx.setFillColor((active ? fb.snesColor.withAlphaComponent(0.75) : UIColor(white: 0.05, alpha: 0.94)).cgColor)
+                ctx.fillEllipse(in: rect)
+                ctx.restoreGState()
+                ctx.setStrokeColor((active ? UIColor.white : fb.snesColor).cgColor)
+                ctx.setLineWidth(active ? 2.2 : 1.8)
+                ctx.strokeEllipse(in: rect.insetBy(dx: 0.9, dy: 0.9))
+                labelColor = active ? .white : fb.snesColor
+
+            default:
+                // Authentic DSi / Delta Matte 3D Convex Button
+                let clip = UIBezierPath(ovalIn: rect).cgPath
+                ctx.saveGState()
+                ctx.setShadow(offset: CGSize(width: 0, height: active ? 1 : 3), blur: active ? 10 : 6, color: (active ? skin.accentUIColor : UIColor.black.withAlphaComponent(0.42)).cgColor)
+                ctx.setFillColor(skin.buttonBottomUIColor.cgColor)
+                ctx.fillEllipse(in: rect)
+                ctx.restoreGState()
+
+                drawVerticalGradient(
+                    ctx: ctx,
+                    rect: rect,
+                    top: active ? skin.accentUIColor : skin.buttonTopUIColor,
+                    bottom: active ? skin.accentUIColor.withAlphaComponent(0.75) : skin.buttonBottomUIColor,
+                    clipPath: clip
+                )
+                ctx.setStrokeColor((skin.isLightShell ? UIColor.black.withAlphaComponent(0.14) : UIColor.white.withAlphaComponent(0.18)).cgColor)
+                ctx.setLineWidth(1.0)
+                ctx.strokeEllipse(in: rect.insetBy(dx: 0.5, dy: 0.5))
+                labelColor = active ? .white : skin.buttonLabelUIColor
+            }
+
+            let font = UIFont.systemFont(ofSize: max(18, br * 0.80), weight: .bold)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: labelColor]
             let ns = fb.label as NSString
             let sz = ns.size(withAttributes: attrs)
             ns.draw(at: CGPoint(x: fb.center.x - sz.width * 0.5, y: fb.center.y - sz.height * 0.5), withAttributes: attrs)
         }
     }
 
-    private func drawCapsuleButton(ctx: CGContext, frame: CGRect, title: String, active: Bool, fontSize: CGFloat) {
-        let drawRect = active ? frame.insetBy(dx: 1.5, dy: 1.0) : frame
-        let path = UIBezierPath(roundedRect: drawRect, cornerRadius: drawRect.height * 0.5)
+    /// Authentic melonDS Template Renderer using genuine `MelonDPad`, `MelonABXY`, `MelonL`, `MelonR` textures!
+    private func drawMelonAuthenticControls(ctx: CGContext, geo: ComputedConsoleGeometry) {
+        let baseTint = skin.isLightShell ? UIColor(white: 0.35, alpha: 0.85) : UIColor.white.withAlphaComponent(0.72)
 
-        ctx.saveGState()
-        if active {
-            ctx.setShadow(offset: .zero, blur: 12, color: skin.accentUIColor.withAlphaComponent(0.8).cgColor)
-            ctx.setFillColor(skin.accentUIColor.withAlphaComponent(0.78).cgColor)
-        } else {
-            ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 6, color: UIColor.black.withAlphaComponent(0.38).cgColor)
-            ctx.setFillColor(skin.padFillUIColor.cgColor)
+        // 1. melonDS D-Pad sprite + active direction highlight
+        let dpadRect = CGRect(x: geo.dpadCenter.x - geo.dpadRadius, y: geo.dpadCenter.y - geo.dpadRadius, width: geo.dpadRadius * 2, height: geo.dpadRadius * 2)
+        if let img = melonDpadImage {
+            baseTint.setFill()
+            img.draw(in: dpadRect)
         }
-        path.fill()
-        ctx.restoreGState()
-
-        ctx.setStrokeColor((active ? UIColor.white : skin.padStrokeUIColor).cgColor)
-        ctx.setLineWidth(active ? 1.6 : 1.1)
-        path.stroke()
-
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: fontSize, weight: .bold),
-            .foregroundColor: active ? UIColor.white : UIColor.white.withAlphaComponent(0.88),
+        // Subtle glow dot on pressed directions
+        let dirOffsets: [(UInt32, CGPoint)] = [
+            (Self.bitUp, CGPoint(x: 0, y: -geo.dpadRadius * 0.62)),
+            (Self.bitDown, CGPoint(x: 0, y: geo.dpadRadius * 0.62)),
+            (Self.bitLeft, CGPoint(x: -geo.dpadRadius * 0.62, y: 0)),
+            (Self.bitRight, CGPoint(x: geo.dpadRadius * 0.62, y: 0)),
         ]
+        for (bit, off) in dirOffsets where (combinedMask & bit) != 0 {
+            let glowR = geo.dpadRadius * 0.28
+            ctx.setFillColor(skin.accentUIColor.withAlphaComponent(0.55).cgColor)
+            ctx.fillEllipse(in: CGRect(x: geo.dpadCenter.x + off.x - glowR, y: geo.dpadCenter.y + off.y - glowR, width: glowR * 2, height: glowR * 2))
+        }
+
+        // 2. melonDS ABXY sprite + active glow
+        let abxyRect = CGRect(x: geo.abxyCenter.x - geo.abxyRadius, y: geo.abxyCenter.y - geo.abxyRadius, width: geo.abxyRadius * 2, height: geo.abxyRadius * 2)
+        if let img = melonAbxyImage {
+            baseTint.setFill()
+            img.draw(in: abxyRect)
+        }
+        for fb in abxyCenters(geo: geo) where (combinedMask & fb.bit) != 0 {
+            let r = geo.abxyButtonRadius * 0.96
+            ctx.setFillColor(skin.accentUIColor.withAlphaComponent(0.52).cgColor)
+            ctx.fillEllipse(in: CGRect(x: fb.center.x - r, y: fb.center.y - r, width: r * 2, height: r * 2))
+        }
+
+        // 3. melonDS L / R corner bumpers
+        let lTint = (combinedMask & Self.bitL) != 0 ? skin.accentUIColor : baseTint
+        if let img = melonLImage {
+            lTint.setFill()
+            img.draw(in: geo.lFrame)
+        }
+        let rTint = (combinedMask & Self.bitR) != 0 ? skin.accentUIColor : baseTint
+        if let img = melonRImage {
+            rTint.setFill()
+            img.draw(in: geo.rFrame)
+        }
+    }
+
+    private func drawShoulderTrigger(ctx: CGContext, frame: CGRect, title: String, isLeft: Bool, active: Bool) {
+        let r = active ? frame.insetBy(dx: 1.5, dy: 1.0) : frame
+        let corners: UIRectCorner = isLeft ? [.topLeft, .bottomRight, .topRight, .bottomLeft] : [.topRight, .bottomLeft, .topLeft, .bottomRight]
+        let path = UIBezierPath(roundedRect: r, byRoundingCorners: corners, cornerRadii: CGSize(width: r.height * 0.48, height: r.height * 0.48))
+
+        if buttonStyle == .frostedGlass {
+            ctx.setFillColor((active ? skin.accentUIColor.withAlphaComponent(0.65) : UIColor.white.withAlphaComponent(0.16)).cgColor)
+            path.fill()
+            ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.42).cgColor)
+            path.lineWidth = 1.2
+            path.stroke()
+        } else if buttonStyle == .cyberNeon {
+            ctx.setFillColor((active ? skin.accentUIColor.withAlphaComponent(0.65) : UIColor(white: 0.05, alpha: 0.94)).cgColor)
+            path.fill()
+            ctx.setStrokeColor(skin.accentUIColor.cgColor)
+            path.lineWidth = 1.5
+            path.stroke()
+        } else {
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 5, color: UIColor.black.withAlphaComponent(0.35).cgColor)
+            ctx.setFillColor(skin.buttonBottomUIColor.cgColor)
+            path.fill()
+            ctx.restoreGState()
+            drawVerticalGradient(
+                ctx: ctx,
+                rect: r,
+                top: active ? skin.accentUIColor : skin.buttonTopUIColor,
+                bottom: active ? skin.accentUIColor.withAlphaComponent(0.72) : skin.buttonBottomUIColor,
+                clipPath: path.cgPath
+            )
+            ctx.setStrokeColor((skin.isLightShell ? UIColor.black.withAlphaComponent(0.15) : UIColor.white.withAlphaComponent(0.16)).cgColor)
+            path.lineWidth = 1.0
+            path.stroke()
+        }
+
+        let labelCol: UIColor = (active || buttonStyle == .frostedGlass || buttonStyle == .cyberNeon) ? .white : skin.buttonLabelUIColor
+        let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 14, weight: .heavy), .foregroundColor: labelCol]
         let ns = title as NSString
         let sz = ns.size(withAttributes: attrs)
-        ns.draw(
-            at: CGPoint(x: drawRect.midX - sz.width * 0.5, y: drawRect.midY - sz.height * 0.5),
-            withAttributes: attrs
-        )
+        ns.draw(at: CGPoint(x: r.midX - sz.width * 0.5, y: r.midY - sz.height * 0.5), withAttributes: attrs)
+    }
+
+    private func drawSystemPill(ctx: CGContext, frame: CGRect, title: String, active: Bool, highlightColor: UIColor?) {
+        let r = active ? frame.insetBy(dx: 1.0, dy: 0.8) : frame
+        let path = UIBezierPath(roundedRect: r, cornerRadius: r.height * 0.5)
+        let activeTint = highlightColor ?? skin.accentUIColor
+
+        if active {
+            ctx.setFillColor(activeTint.cgColor)
+            path.fill()
+        } else if buttonStyle == .frostedGlass || buttonStyle == .melonAuthentic {
+            ctx.setFillColor(UIColor.white.withAlphaComponent(0.15).cgColor)
+            path.fill()
+            ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.32).cgColor)
+            path.lineWidth = 1.0
+            path.stroke()
+        } else if buttonStyle == .cyberNeon {
+            ctx.setFillColor(UIColor(white: 0.06, alpha: 0.94).cgColor)
+            path.fill()
+            ctx.setStrokeColor((highlightColor ?? skin.accentUIColor).withAlphaComponent(0.75).cgColor)
+            path.lineWidth = 1.2
+            path.stroke()
+        } else {
+            drawVerticalGradient(ctx: ctx, rect: r, top: skin.buttonTopUIColor, bottom: skin.buttonBottomUIColor, clipPath: path.cgPath)
+            ctx.setStrokeColor((skin.isLightShell ? UIColor.black.withAlphaComponent(0.16) : UIColor.white.withAlphaComponent(0.14)).cgColor)
+            path.lineWidth = 1.0
+            path.stroke()
+        }
+
+        let labelCol: UIColor = active
+            ? .black
+            : ((buttonStyle == .frostedGlass || buttonStyle == .melonAuthentic || buttonStyle == .cyberNeon) ? UIColor.white.withAlphaComponent(0.88) : skin.buttonLabelUIColor.withAlphaComponent(0.85))
+        let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 9.5, weight: .heavy), .foregroundColor: labelCol]
+        let ns = title as NSString
+        let sz = ns.size(withAttributes: attrs)
+        ns.draw(at: CGPoint(x: r.midX - sz.width * 0.5, y: r.midY - sz.height * 0.5), withAttributes: attrs)
     }
 
     private func drawEditModeGuides(ctx: CGContext, geo: ComputedConsoleGeometry) {
@@ -541,28 +857,20 @@ final class NativeGamepadCanvasView: UIView {
         for (elem, box) in items {
             let isSelected = (draggingElement == elem)
             let strokeColor = isSelected ? UIColor.systemYellow : skin.accentUIColor
-            let path = UIBezierPath(roundedRect: box.insetBy(dx: -3, dy: -3), cornerRadius: 10)
+            let path = UIBezierPath(roundedRect: box.insetBy(dx: -2, dy: -2), cornerRadius: 8)
             ctx.saveGState()
             ctx.setStrokeColor(strokeColor.cgColor)
-            ctx.setLineWidth(isSelected ? 2.4 : 1.6)
+            ctx.setLineWidth(isSelected ? 2.5 : 1.6)
             ctx.setLineDash(phase: 0, lengths: [6, 4])
             path.stroke()
             ctx.restoreGState()
 
             let tag = "✥ \(elem.displayLabel)" as NSString
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 10, weight: .heavy),
-                .foregroundColor: UIColor.white,
-            ]
+            let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 10, weight: .heavy), .foregroundColor: UIColor.white]
             let sz = tag.size(withAttributes: attrs)
-            let badgeRect = CGRect(
-                x: box.midX - (sz.width + 10) * 0.5,
-                y: max(6, box.minY - sz.height - 8),
-                width: sz.width + 10,
-                height: sz.height + 4
-            )
+            let badgeRect = CGRect(x: box.midX - (sz.width + 10) * 0.5, y: max(8, box.minY + 6), width: sz.width + 10, height: sz.height + 4)
             let badgePath = UIBezierPath(roundedRect: badgeRect, cornerRadius: 6)
-            ctx.setFillColor((isSelected ? UIColor.systemOrange : UIColor.black.withAlphaComponent(0.75)).cgColor)
+            ctx.setFillColor((isSelected ? UIColor.systemOrange : UIColor.black.withAlphaComponent(0.78)).cgColor)
             badgePath.fill()
             tag.draw(at: CGPoint(x: badgeRect.minX + 5, y: badgeRect.minY + 2), withAttributes: attrs)
         }

@@ -62,12 +62,11 @@ final class DualScreenHostView: UIView {
         backgroundColor = .clear
         isOpaque = false
         for iv in [topImageView, bottomImageView] {
-            iv.contentMode = .scaleToFill // Frame is already exact 4:3 (256x192) -> 100% accurate stylus mapping!
+            iv.contentMode = .scaleToFill
             iv.backgroundColor = .black
-            iv.layer.cornerRadius = 8
+            iv.layer.cornerRadius = 0 // Clean edge-to-edge Delta / Nintendo DS flush screen fit!
             iv.layer.masksToBounds = true
-            iv.layer.borderWidth = 1.0
-            iv.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+            iv.layer.borderWidth = 0
             addSubview(iv)
         }
         bottomImageView.isUserInteractionEnabled = false
@@ -82,8 +81,6 @@ final class DualScreenHostView: UIView {
         topImageView.layer.minificationFilter = filter
         bottomImageView.layer.magnificationFilter = filter
         bottomImageView.layer.minificationFilter = filter
-        topImageView.layer.borderColor = accentColor.withAlphaComponent(0.28).cgColor
-        bottomImageView.layer.borderColor = accentColor.withAlphaComponent(0.28).cgColor
     }
 
     func startDisplayLink() {

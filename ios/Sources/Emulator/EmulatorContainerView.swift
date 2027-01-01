@@ -1,36 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// Defers iOS bottom Home Indicator & screen-edge gestures so rapid taps on D-Pad / B / START / SELECT
-/// respond instantly with 0ms system gesture delay!
-struct SystemGestureDeferringModifier: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> EdgeDeferringController {
-        EdgeDeferringController()
-    }
-
-    func updateUIViewController(_ uiViewController: EdgeDeferringController, context: Context) {
-        uiViewController.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
-        uiViewController.setNeedsUpdateOfHomeIndicatorAutoHidden()
-    }
-}
-
-final class EdgeDeferringController: UIViewController {
-    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
-    override var prefersHomeIndicatorAutoHidden: Bool { true }
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = false
-    }
-}
-
 struct EmulatorContainerView: View {
     @EnvironmentObject var appState: LegendAppState
     @EnvironmentObject var layoutStore: EmulatorLayoutStore
 
+    @State private var showConsoleMenu = false
     @State private var showCoopLobby = false
     @State private var showLayoutEditor = false
-    @State private var showMenuSheet = false
     @State private var isLiveDraggingLayout = false
     @State private var fastForwardActive = false
     @State private var toastMessage: String?
@@ -45,23 +22,13 @@ struct EmulatorContainerView: View {
                 bottom: proxy.safeAreaInsets.bottom,
                 right: proxy.safeAreaInsets.trailing
             )
-            let topBarHeight: CGFloat = isLandscape ? 36 : 42
             let activeCfg = layoutStore.config(isLandscape: isLandscape)
-            let consoleGeo = layoutStore.computeGeometry(
-                containerSize: containerSize,
-                safeArea: safeInsets,
-                topBarHeight: topBarHeight
-            )
+            let consoleGeo = layoutStore.computeGeometry(containerSize: containerSize, safeArea: safeInsets)
 
             ZStack(alignment: .top) {
-                LegendBackdropView(skin: layoutStore.skin)
+                Color.black.ignoresSafeArea()
 
-                // Tell iOS to defer Home Indicator & screen edge gestures so buttons respond instantly
-                SystemGestureDeferringModifier()
-                    .frame(width: 1, height: 1)
-                    .allowsHitTesting(false)
-
-                // Layer 1: Exact 4:3 Dual DS Screens + Pixel-Accurate Stylus Touch on Bottom Screen
+                // Layer 1: Edge-to-Edge Dual DS Screens (100% Full Width in Portrait / Even 50-50 in Landscape)
                 DualScreenRendererRepresentable(
                     bridge: appState.bridge,
                     topScreenFrame: consoleGeo.topScreenFrame,
@@ -74,16 +41,25 @@ struct EmulatorContainerView: View {
                 )
                 .ignoresSafeArea()
 
-                // Layer 2: Full-Screen Native UIKit Multi-Touch Gamepad (passes non-button touches to DS Bottom Screen!)
+                // Layer 2: Molded Console Faceplate + Native Multi-Touch Gamepad (with integrated MENU & FF keys!)
                 TouchControllerOverlay(
                     geometry: consoleGeo,
                     skin: layoutStore.skin,
+                    buttonStyle: layoutStore.buttonStyle,
                     buttonOpacity: activeCfg.buttonOpacity,
                     hapticsEnabled: layoutStore.hapticsEnabled,
                     hapticStrength: layoutStore.hapticStrength,
                     isEditingLayout: isLiveDraggingLayout,
+                    fastForwardActive: fastForwardActive,
+                    coopConnected: appState.hudStatus.connected,
                     onMaskChanged: { newMask in
                         appState.bridge.setButtonMask(newMask)
+                    },
+                    onMenuTapped: {
+                        showConsoleMenu = true
+                    },
+                    onToggleFastForward: {
+                        toggleFastForward()
                     },
                     onDragElement: { element, dx, dy in
                         layoutStore.nudgeElement(element, dx: dx, dy: dy, isLandscape: isLandscape)
@@ -91,12 +67,10 @@ struct EmulatorContainerView: View {
                 )
                 .ignoresSafeArea()
 
-                // Layer 3: Floating Glass Top Bar (or Live Drag Toolbar)
+                // Layer 3: Only shown when actively dragging layout, receiving a Co-op battle invite, or showing brief toast
                 VStack(spacing: 8) {
                     if isLiveDraggingLayout {
                         liveDragBanner(isLandscape: isLandscape)
-                    } else {
-                        floatingTopBar(isLandscape: isLandscape)
                     }
 
                     if appState.hudStatus.pendingBattleInvite && !isLiveDraggingLayout {
@@ -112,13 +86,18 @@ struct EmulatorContainerView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
                             .background(.ultraThinMaterial, in: Capsule())
-                            .overlay(Capsule().strokeBorder(layoutStore.skin.accent.opacity(0.5), lineWidth: 1))
-                            .padding(.bottom, isLandscape ? 16 : 210)
+                            .overlay(Capsule().strokeBorder(layoutStore.skin.accent.opacity(0.45), lineWidth: 1))
+                            .padding(.bottom, isLandscape ? 16 : 215)
                     }
                 }
-                .padding(.top, max(safeInsets.top, 4))
+                .padding(.top, max(safeInsets.top, 6))
                 .padding(.horizontal, max(safeInsets.left, safeInsets.right, 10))
                 .ignoresSafeArea(edges: [.top, .horizontal])
+            }
+            .sheet(isPresented: $showConsoleMenu) {
+                consoleQuickMenuSheet(isLandscape: isLandscape)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
             }
             .sheet(isPresented: $showCoopLobby) {
                 CoopLobbyView()
@@ -134,133 +113,163 @@ struct EmulatorContainerView: View {
                     }
                 )
             }
-            .confirmationDialog("Menu Giả lập", isPresented: $showMenuSheet) {
-                Button("Chỉnh Màn Hình & Nút Bấm") {
-                    showLayoutEditor = true
-                }
-                Button("Kéo-thả trực tiếp vị trí Màn & Nút") {
-                    isLiveDraggingLayout = true
-                }
-                Button("Phòng Co-op 2 Máy (Host / Join)") {
-                    showCoopLobby = true
-                }
-                if appState.hudStatus.connected {
-                    Button("Gửi lời mời Co-op Battle 3+3") {
-                        appState.bridge.sendBattleInvite(kind: 2, trainerOrSpeciesId: 1)
-                        showToast("Đã gửi lời mời Co-op Battle 3+3 tới \(appState.hudStatus.partnerName)!")
-                    }
-                }
-                Button("Lưu Save State (Ô 1)") {
-                    performSaveState()
-                }
-                Button("Tải Save State (Ô 1)") {
-                    performLoadState()
-                }
-                Button("Ghi file Save (.sav) ngay") {
-                    _ = appState.bridge.flushBatterySave()
-                    showToast("Đã đồng bộ file save .sav xuống máy.")
-                }
-                Button("Thoát ra màn hình chính", role: .destructive) {
-                    appState.stopGame()
-                }
-                Button("Đóng", role: .cancel) {}
-            }
         }
         .defersSystemGestures(on: .all)
         .persistentSystemOverlays(.hidden)
         .statusBarHidden(true)
     }
 
-    private func floatingTopBar(isLandscape: Bool) -> some View {
-        HStack(spacing: 6) {
-            Button {
-                showMenuSheet = true
-            } label: {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: isLandscape ? 12 : 14, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: isLandscape ? 30 : 34, height: isLandscape ? 30 : 34)
-                    .background(Color.black.opacity(0.45), in: Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
-            }
+    // MARK: - Clean Delta-Style Console Quick Menu Sheet (triggered by hardware MENU button on faceplate)
 
-            Button {
-                showLayoutEditor = true
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: isLandscape ? 11 : 12, weight: .bold))
-                    if !isLandscape {
-                        Text("Bố cục")
-                            .font(.caption2.bold())
+    private func consoleQuickMenuSheet(isLandscape: Bool) -> some View {
+        NavigationStack {
+            ZStack {
+                LegendBackdropView(skin: layoutStore.skin)
+
+                ScrollView {
+                    VStack(spacing: 14) {
+                        // Compact Live Status Strip
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(appState.hudStatus.connected ? Color.green : (appState.hudStatus.isHost ? Color.orange : Color.gray))
+                                .frame(width: 9, height: 9)
+                            Text(coopStatusSummary)
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                            Spacer()
+                            Text("Cap Lv.\(appState.hudStatus.effectiveBattleCap > 0 ? appState.hudStatus.effectiveBattleCap : appState.hudStatus.personalLevelCap)")
+                                .font(.caption.monospaced().bold())
+                                .foregroundStyle(layoutStore.skin.accent)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(layoutStore.skin.accent.opacity(0.16), in: Capsule())
+                        }
+                        .padding(12)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                        // 2x3 Visual Console Action Grid
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                            menuTile(icon: "paintbrush.fill", title: "Style Nút & UI", subtitle: "\(layoutStore.buttonStyle.shortName) · \(layoutStore.skin.shortName)", tint: layoutStore.skin.accent) {
+                                showConsoleMenu = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { showLayoutEditor = true }
+                            }
+
+                            menuTile(icon: "hand.draw.fill", title: "Kéo-Thả Vị Trí", subtitle: "Kéo màn & nút bằng tay", tint: .yellow) {
+                                showConsoleMenu = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { isLiveDraggingLayout = true }
+                            }
+
+                            menuTile(icon: "person.2.wave.2.fill", title: "Phòng Co-op", subtitle: "iOS ↔ Android · Gym 3+3", tint: .mint) {
+                                showConsoleMenu = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { showCoopLobby = true }
+                            }
+
+                            menuTile(icon: "forward.fill", title: fastForwardActive ? "Đang Tăng Tốc" : "Tăng Tốc Game", subtitle: "Tốc độ \(fastForwardActive ? max(2, appState.fastForwardMultiplier) : 1)x", tint: .orange) {
+                                toggleFastForward()
+                            }
+
+                            menuTile(icon: "tray.and.arrow.down.fill", title: "Save State", subtitle: "Lưu nhanh vào Ô 1", tint: .cyan) {
+                                showConsoleMenu = false
+                                performSaveState()
+                            }
+
+                            menuTile(icon: "tray.and.arrow.up.fill", title: "Load State", subtitle: "Tải nhanh từ Ô 1", tint: .purple) {
+                                showConsoleMenu = false
+                                performLoadState()
+                            }
+                        }
+
+                        if appState.hudStatus.connected {
+                            Button {
+                                showConsoleMenu = false
+                                appState.bridge.sendBattleInvite(kind: 2, trainerOrSpeciesId: 1)
+                                showToast("Đã gửi lời mời Co-op Battle 3+3 tới \(appState.hudStatus.partnerName)!")
+                            } label: {
+                                Label("Mời \(appState.hudStatus.partnerName) đánh Co-op 3+3", systemImage: "flame.fill")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Color.indigo, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                _ = appState.bridge.flushBatterySave()
+                                showConsoleMenu = false
+                                showToast("Đã đồng bộ file Save (.sav) an toàn.")
+                            } label: {
+                                Label("Ghi Save .sav", systemImage: "externaldrive.badge.checkmark")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+
+                            Button(role: .destructive) {
+                                showConsoleMenu = false
+                                appState.stopGame()
+                            } label: {
+                                Label("Về Trang Chủ", systemImage: "house.fill")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.red)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Color.red.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                        }
                     }
+                    .padding()
                 }
-                .foregroundStyle(layoutStore.skin.accent)
-                .padding(.horizontal, isLandscape ? 8 : 10)
-                .frame(height: isLandscape ? 30 : 34)
-                .background(Color.black.opacity(0.45), in: Capsule())
-                .overlay(Capsule().strokeBorder(layoutStore.skin.accent.opacity(0.35), lineWidth: 1))
             }
-
-            Button {
-                showCoopLobby = true
-            } label: {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(appState.hudStatus.aiFailoverActive ? Color.yellow : (appState.hudStatus.connected ? Color.green : (appState.hudStatus.isHost ? Color.orange : Color.gray)))
-                        .frame(width: 7, height: 7)
-                    Text(coopStatusTitle)
-                        .font(.caption2.bold())
-                        .lineLimit(1)
+            .navigationTitle("Menu Máy Chơi Game")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Chơi tiếp") { showConsoleMenu = false }
+                        .font(.headline)
+                        .foregroundStyle(layoutStore.skin.accent)
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .frame(height: isLandscape ? 30 : 34)
-                .background(Color.black.opacity(0.45), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
             }
-
-            Spacer(minLength: 4)
-
-            Button {
-                fastForwardActive.toggle()
-                let mult = fastForwardActive ? max(2, appState.fastForwardMultiplier) : 1
-                appState.bridge.setFastForwardMultiplier(mult)
-                showToast(fastForwardActive ? "Tăng tốc \(mult)x đang bật" : "Đã về tốc độ chuẩn 1x")
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 10, weight: .bold))
-                    Text(fastForwardActive ? "\(max(2, appState.fastForwardMultiplier))x" : "FF")
-                        .font(.caption2.monospaced().bold())
-                }
-                .foregroundStyle(fastForwardActive ? .black : .white)
-                .padding(.horizontal, 9)
-                .frame(height: isLandscape ? 30 : 34)
-                .background(fastForwardActive ? Color.orange : Color.black.opacity(0.45), in: Capsule())
-                .overlay(Capsule().strokeBorder(fastForwardActive ? Color.orange : Color.white.opacity(0.16), lineWidth: 1))
-            }
-
-            Text("Lv.\(appState.hudStatus.effectiveBattleCap > 0 ? appState.hudStatus.effectiveBattleCap : appState.hudStatus.personalLevelCap)")
-                .font(.caption2.monospaced().bold())
-                .foregroundStyle(layoutStore.skin.accent)
-                .padding(.horizontal, 8)
-                .frame(height: isLandscape ? 30 : 34)
-                .background(Color.black.opacity(0.45), in: Capsule())
-                .overlay(Capsule().strokeBorder(layoutStore.skin.accent.opacity(0.32), lineWidth: 1))
         }
+    }
+
+    private func menuTile(icon: String, title: String, subtitle: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(tint)
+                    .frame(width: 34, height: 34)
+                    .background(tint.opacity(0.18), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Text(title)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.white)
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.62))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 
     private func liveDragBanner(isLandscape: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "hand.draw.fill")
                 .foregroundStyle(.yellow)
-            Text("Kéo trực tiếp Màn hình & Nút (\(isLandscape ? "Ngang" : "Dọc"))")
+            Text("Kéo màn & nút (\(isLandscape ? "Ngang" : "Dọc"))")
                 .font(.caption.bold())
                 .foregroundStyle(.white)
                 .lineLimit(1)
             Spacer()
-            Button("Đặt lại") {
+            Button("Reset") {
                 layoutStore.resetOrientation(isLandscape: isLandscape)
             }
             .font(.caption2.bold())
@@ -269,14 +278,14 @@ struct EmulatorContainerView: View {
             .background(Color.white.opacity(0.16), in: Capsule())
             .foregroundStyle(.white)
 
-            Button("Thanh trượt") {
+            Button("Style") {
                 isLiveDraggingLayout = false
                 showLayoutEditor = true
             }
             .font(.caption2.bold())
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(layoutStore.skin.accent.opacity(0.28), in: Capsule())
+            .background(layoutStore.skin.accent.opacity(0.30), in: Capsule())
             .foregroundStyle(.white)
 
             Button("Xong") {
@@ -290,22 +299,22 @@ struct EmulatorContainerView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(Color.black.opacity(0.82), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.yellow.opacity(0.65), lineWidth: 1.2))
+        .background(Color.black.opacity(0.84), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.yellow.opacity(0.7), lineWidth: 1.2))
     }
 
-    private var coopStatusTitle: String {
+    private var coopStatusSummary: String {
         if appState.hudStatus.aiFailoverActive {
-            return "AI Partner (3+3)"
+            return "AI Partner (3+3) · Đang chờ đồng đội nối lại"
         } else if appState.hudStatus.connected && appState.hudStatus.standbyHostInBattle {
-            return "Chờ Host xong trận"
+            return "Đang chờ Host kết thúc trận..."
         } else if appState.hudStatus.connected {
-            let partnerChar = appState.hudStatus.partnerTrainerGender == 1 ? "Rosa" : "Nate"
-            return "\(appState.hudStatus.partnerName) (\(partnerChar)) · \(appState.hudStatus.rttMs)ms"
+            let ch = appState.hudStatus.partnerTrainerGender == 1 ? "Rosa" : "Nate"
+            return "Co-op: \(appState.hudStatus.partnerName) (\(ch)) · \(appState.hudStatus.rttMs)ms"
         } else if appState.hudStatus.isHost {
-            return "Host \(appState.hudStatus.roomCode)"
+            return "Đang mở Host \(appState.hudStatus.roomCode)"
         } else {
-            return "Co-op"
+            return "Chơi đơn (Co-op ngoại tuyến)"
         }
     }
 
@@ -331,12 +340,19 @@ struct EmulatorContainerView: View {
         .background(Color.indigo.opacity(0.92), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
+    private func toggleFastForward() {
+        fastForwardActive.toggle()
+        let mult = fastForwardActive ? max(2, appState.fastForwardMultiplier) : 1
+        appState.bridge.setFastForwardMultiplier(mult)
+        showToast(fastForwardActive ? "Tăng tốc \(mult)x" : "Tốc độ chuẩn 1x")
+    }
+
     private func performSaveState() {
         let stateURL = appState.documentsDirectory.appendingPathComponent("legend_slot1.mln")
         if let err = appState.bridge.saveState(toPath: stateURL.path) {
             showToast(err)
         } else {
-            showToast("Đã lưu trạng thái vào Ô 1.")
+            showToast("Đã lưu Save State vào Ô 1.")
         }
     }
 
@@ -345,13 +361,13 @@ struct EmulatorContainerView: View {
         if let err = appState.bridge.loadState(fromPath: stateURL.path) {
             showToast(err)
         } else {
-            showToast("Đã tải trạng thái từ Ô 1.")
+            showToast("Đã tải Save State từ Ô 1.")
         }
     }
 
     private func showToast(_ text: String) {
         toastMessage = text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
             if toastMessage == text {
                 toastMessage = nil
             }
