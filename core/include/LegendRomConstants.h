@@ -12,19 +12,43 @@ struct RomConstants {
     static constexpr uint32_t kArm9FileOffset = 0x00004000;
     static constexpr uint32_t kArm9RamBase = 0x02004000;
     static constexpr uint32_t kArm9RawSize = 0x000D806C;
+    static constexpr uint32_t kArm9PatchedSize = 0x000D8200; // Fits cleanly before ov9_off (0xDC200), zero FAT shift!
     static constexpr uint32_t kMainRamBase = 0x02000000;
     static constexpr uint32_t kMainRamSize4MB = 0x00400000;
     static constexpr uint32_t kMainRamSize16MB = 0x01000000;
 
-    // Exact High-RAM Autoload delta (+0x2304C84) and OS_GetInitArenaHi literal
+    // Exact OS_GetInitArenaHi literal in ARM9 (arm9 + 0x77358 = VA 0x0207B358)
     static constexpr uint32_t kArenaHiArm9FileOffset = 0x00077358;
     static constexpr uint32_t kArenaHiRamAddr = 0x0207B358;
     static constexpr uint32_t kOriginalArenaHi = 0x023A83A0;
+    static constexpr uint32_t kPatchedArenaHi = 0x023A83A0;  // Keep ArenaHi untouched so Gen 5 GFL_HeapInit keeps 100% of its master heap!
 
-    // Dedicated LBC1 Real-Time Co-op Mailbox Arena (2976 bytes directly below Autoload[31])
-    static constexpr uint32_t kCoopMailboxRamAddr = 0x023A7800;
-    static constexpr uint32_t kCoopMailboxSize = 0x00000BA0; // 2976 bytes
-    static constexpr uint32_t kCoopMagic = 0x4C424331;       // "LBC1"
+    // Dedicated ARM9 Co-op Runtime & LBC1 Mailbox Arena in the zero-ref 3 KB zone 0x02003400..0x02003FFF
+    // (directly below arm9_ram 0x02004000, inside PU region 1 RWX, zero overlap with ARM7/heap/overlays!)
+    static constexpr uint32_t kCoopScratchRamAddr = 0x02003400;  // 512 bytes runtime scratch/BSS
+    static constexpr uint32_t kCoopCodeRamAddr = 0x02003600;     // Autoload[37]: 388 bytes ARM9 Thumb Co-op Engine
+    static constexpr uint32_t kCoopCodeMaxSize = 0x00000184;     // 388 bytes
+    static constexpr uint32_t kCoopHelperRamAddr = 0x023DAC14;   // 316B helper cave in Autoload[4] (arm9+0xB57D4)
+    static constexpr uint32_t kCoopHelperArm9Off = 0x000B57D4;
+    static constexpr uint32_t kCoopHelperMaxSize = 0x0000013C;   // 316 bytes
+    static constexpr uint32_t kCoopMailboxRamAddr = 0x02003800;  // 2048 bytes shared LBC1 mailbox (0x02003800..0x02003FFF)
+    static constexpr uint32_t kCoopMailboxSize = 0x00000800;
+    static constexpr uint32_t kCoopMagic = 0x4C424331;           // "LBC1"
+
+    // TwlMain 60Hz frame hook site (0x02005172 originally calls empty bx lr stub 0x02005668 every frame)
+    static constexpr uint32_t kFrameHookArm9Off = 0x00001172;
+    static constexpr uint32_t kFrameHookRamAddr = 0x02005172;
+    static constexpr uint32_t kFrameHookOrigTarget = 0x02005668;
+
+    // Live pointers & Field/MMdlSys signatures verified in melonDS 1.0 MainRAM
+    static constexpr uint32_t kGlobalGameSysPtrAddr = 0x021410F4;
+    static constexpr uint32_t kOv36SigAddr = 0x0217F600;
+    static constexpr uint32_t kOv36SigValue = 0x1C0DB5F8;
+    static constexpr uint32_t kOv12AddMmdlAddr = 0x02166874;
+    static constexpr uint32_t kOv12AddMmdlSig = 0x2300B508;
+    static constexpr uint32_t kOv12DeleteMmdlAddr = 0x02166940;
+    static constexpr uint32_t kOv12SetDirAddr = 0x0216708C;
+    static constexpr uint16_t kPartnerMmdlObjId = 0x00FE; // Reserved Co-op Partner objId (0xFF=Player, 0xDF=Follower)
 
     // Custom Legend Black 2 overlays
     static constexpr uint32_t kOverlay169RamAddr = 0x06898020; // VRAM Bank H code RAM
@@ -53,35 +77,34 @@ struct RomConstants {
     static constexpr uint8_t kLevelCapPostKyurem = 79;  // EventFlag 0x0375 (885)
     static constexpr uint8_t kLevelCapHallOfFame = 100; // EventFlag 0x0960 (2400) or Options OFF
 
-    // SaveData / Config / MyStatus / PokeParty / MiscSave / EventWork exact offsets & functions
+    // Verified live SaveBuf offsets relative to saveBufBase (= eventWorkPtr - 0x1FF00)
+    static constexpr uint32_t kSaveOffPokeParty = 0x18E00; // Block 26: max(u32), count(u32), 6*220B PartyPokemon
+    static constexpr uint32_t kSaveOffMyStatus  = 0x19400; // Block 27: Name(+0x04), TID(+0x14), SID(+0x16), Avatar(+0x20), Gender(+0x21)
+    static constexpr uint32_t kSaveOffLocation  = 0x19500; // Block 28: ZoneId, Dir, Coords
+    static constexpr uint32_t kSaveOffMmdlSave  = 0x1E200; // Block 41: MMdlSave
+    static constexpr uint32_t kSaveOffEventWork = 0x1FF00; // Block 45: EventWork (0x04DE bytes)
+    static constexpr uint32_t kSaveOffMiscSave  = 0x21100; // Block 52: Money(+0x00), Badges(+0x04)
+    static constexpr uint32_t kSaveOffZukan     = 0x21400; // Block 54: Pokedex (0xBEEFCAFE header)
+
+    // SaveData / Config / EventWork ARM9 functions
     static constexpr uint32_t kSaveDataGetBlockFn = 0x02007448;
-    static constexpr uint32_t kSaveDataGetConfigFn = 0x02008DDC;   // Block 0x1B (27)
-    static constexpr uint32_t kSaveDataGetMyStatusFn = 0x02008F00; // Block 0x1C (28): Name +0x04, TID +0x14, AvatarClass +0x20, Gender +0x21
-    static constexpr uint32_t kSaveDataGetPartyFn = 0x02009B80;    // Block 0x1D (29): PokeParty (up to 6 * 220B)
-    static constexpr uint32_t kSaveDataGetMiscFn = 0x0200C838;     // Block 0x34 (52)
-    static constexpr uint32_t kMiscGetBadgeCountFn = 0x0200C9A0;   // *(u32*)(misc + 0x04)
-    static constexpr uint32_t kGameDataGetFieldPlayerFn = 0x02017384; // *(void**)(gameData + 0x1A4)
-    static constexpr uint32_t kGameDataGetEventWorkFn = 0x02017394;// *(EventWork**)(gameData + 0x1AC)
-    static constexpr uint32_t kGameDataGetSaveDataFn = 0x02017934; // *(SaveData**)(gameData + 0x00)
+    static constexpr uint32_t kSaveDataGetConfigFn = 0x02008DDC;
+    static constexpr uint32_t kGameDataGetEventWorkFn = 0x02017394;
+    static constexpr uint32_t kGameDataGetSaveDataFn = 0x02017934;
     static constexpr uint32_t kEventWorkCheckFlagFn = 0x020191AC;
 
-    static constexpr uint8_t kSaveBlockConfig = 0x1B;
-    static constexpr uint8_t kSaveBlockMyStatus = 0x1C;
-    static constexpr uint8_t kSaveBlockPokeParty = 0x1D;
-    static constexpr uint8_t kSaveBlockMisc = 0x34;
-    static constexpr uint32_t kGameDataFieldPlayerOffset = 0x1A4;
     static constexpr uint32_t kMyStatusAvatarClassOffset = 0x20;
     static constexpr uint32_t kMyStatusGenderOffset = 0x21; // 0 = Nate (Nam), 1 = Rosa (Nu)
 
-    // Native Gen 5 MMdl (ObjEvent) protagonist overworld graphic IDs (a/0/4/8)
-    static constexpr uint16_t kDefaultMaleOverworldGraphicId = 0x0000;   // Nate (Hero Male)
-    static constexpr uint16_t kDefaultFemaleOverworldGraphicId = 0x0001; // Rosa (Heroine Female)
+    // Verified live Gen 5 Legend Black 2 MMdl protagonist overworld objCodes (from melonDS MainRAM)
+    static constexpr uint16_t kDefaultMaleOverworldGraphicId = 0x00E7;   // Nate (Hero Male outdoor walk/stand)
+    static constexpr uint16_t kDefaultFemaleOverworldGraphicId = 0x00F0; // Rosa (Heroine Female outdoor walk/stand)
 
     // 2-Player Co-op Multi-Battle & Network Failover Rules
     static constexpr uint8_t kMaxCoopPartyPerPlayer = 3;      // 3 Host + 3 Guest = 6 total vs 6-mon Gym/Boss
     static constexpr uint8_t kMaxCombinedCoopParty = 6;
     static constexpr uint8_t kGen5ExpertDoubleAiFlags = 0x87; // CHECK_BAD_MOVE | TRY_TO_FAINT | CHECK_VIABILITY | DOUBLE_BATTLE
-    static constexpr uint32_t kCoopBootRamGuardFrames = 180;  // Never write LBC1 RAM during first 3s boot
+    static constexpr uint32_t kCoopBootRamGuardFrames = 180;  // Never write LBC1 RAM during first 3s boot if unpatched
     static constexpr uint32_t kCoopTurnTimeoutFrames = 210;   // 3.5s silence in battle -> seamless AI Partner failover
     static constexpr uint32_t kCoopReconnectWindowFrames = 1800; // 30s grace window to reconnect
 
@@ -99,7 +122,7 @@ struct RomConstants {
     static constexpr uint16_t kEventFlagsMaxCount = 3072;
     static constexpr uint32_t kTempFlagsRamAddr = 0x02141114;  // 8 bytes (64 temp zone flags)
 
-    // Main 64-bit Gen 5 LCG PRNG (0x0201135C..0x02011378)
+    // Main 64-bit Gen 5 LCG PRNG
     static constexpr uint64_t kGen5LcgMult = 0x5D588B656C078965ULL;
     static constexpr uint64_t kGen5LcgAdd = 0x0000000000269EC3ULL;
 
@@ -126,76 +149,89 @@ struct Dsr1ChannelRam {
     uint8_t payload[RomConstants::kDsr1Capacity];
 };
 
-// Shared RAM mailbox at 0x023A7800 (2976 bytes max) accessed directly by both ARM9 hooks and melonDS host
+// Shared RAM mailbox at 0x023A7800 (2976 bytes max) accessed directly by both ARM9 Co-op Engine and melonDS host
 struct CoopRamMailbox {
-    uint32_t magic;                // 0x4C424331 ("LBC1")
-    uint32_t protocolVersion;      // 2 (native avatar sync + 3+3 battle + difficulty + AI failover)
-    uint32_t hostHeartbeatFrame;   // Incremented by emulator every VBlank
-    uint32_t romHeartbeatFrame;    // Incremented by ARM9 hook if active
-    uint32_t flags;                // Bit 0: connected, Bit 1: isHost, Bit 2: levelSync, Bit 3: inCoopBattle, Bit 4: aiFailover, Bit 5: standbyHostBusy
+    uint32_t magic;                // +0x00: 0x4C424331 ("LBC1")
+    uint32_t protocolVersion;      // +0x04: 3 (live MMdl partner actor + fx32 smooth walk + A-interact + live Trade/Battle)
+    uint32_t hostHeartbeatFrame;   // +0x08: Incremented by emulator every VBlank
+    uint32_t romHeartbeatFrame;    // +0x0C: Incremented by ARM9 Co-op hook every frame
+    uint32_t flags;                // +0x10: Bit 0: connected, Bit 1: isHost, Bit 2: levelSync, Bit 3: inCoopBattle, Bit 4: aiFailover, Bit 5: standbyHostBusy
 
-    // Dynamic pointers resolved by ARM9 hook (0 if unpatched/not yet in field)
-    uint32_t gameDataPtr;          // GameData* in MainRAM
-    uint32_t eventWorkPtr;         // EventWork* (0x04DE bytes)
-    uint32_t fieldSystemPtr;       // FieldSystem*
-    uint32_t mainRngSeedAddr;      // Address of active 64-bit PRNG seed
+    // Dynamic pointers resolved every frame by ARM9 Co-op hook
+    uint32_t gameDataPtr;          // +0x14: GameData*
+    uint32_t eventWorkPtr;         // +0x18: EventWork* (0x04DE bytes)
+    uint32_t fieldSystemPtr;       // +0x1C: FieldSystem*
+    uint32_t pokePartyPtr;         // +0x20: Live PokeParty* (max, count, 6*220B PartyPokemon)
+    uint32_t myStatusPtr;          // +0x24: Live MyStatus*
+    uint32_t zukanPtr;             // +0x28: Live Zukan* (Pokedex)
+    uint32_t partnerMmdlPtr;       // +0x2C: Live Partner MMdl* (objId=0x00FE, 0 if not spawned)
 
-    // Local Player Telemetry (written by ARM9 hook or RAM scanner, read by emulator)
-    uint16_t localMapId;
-    int16_t localX;
-    int16_t localY;
-    int16_t localZ;
-    uint8_t localDir;
-    uint8_t localMoveAnim;
-    uint8_t localMovementMode;     // 0=walk, 1=run, 2=bike, 3=surf, 4=fish
-    uint8_t localBadgeMask;
-    uint16_t localConfig0;
-    uint16_t localLeadSpecies;
-    uint8_t localTrainerGender;    // 0=Nate (Nam), 1=Rosa (Nu) from MyStatus +0x21
-    uint8_t localTrainerAvatarClass; // Trainer Card / Battle back-sprite class ID
-    uint16_t localAvatarGraphicId; // Native ROM MMdl objCode (walk/run/bike/surf/custom costume)
+    // Local Player Telemetry (written by ARM9 Co-op hook, read by emulator)
+    uint16_t localMapId;           // +0x30
+    int16_t localX;                // +0x32
+    int16_t localY;                // +0x34 (2D map Z)
+    int16_t localZ;                // +0x36 (tile elevation Y)
+    int32_t localFxX;              // +0x38 (exact fx32 world X)
+    int32_t localFxY;              // +0x3C (exact fx32 world Z = 2D Y)
+    int32_t localFxZ;              // +0x40 (exact fx32 elevation Y)
+    uint8_t localDir;              // +0x44 (0=Up, 1=Down, 2=Left, 3=Right)
+    uint8_t localMoveAnim;         // +0x45
+    uint8_t localMovementMode;     // +0x46
+    uint8_t localBadgeMask;        // +0x47
+    uint16_t localConfig0;         // +0x48
+    uint16_t localLeadSpecies;     // +0x4A
+    uint8_t localTrainerGender;    // +0x4C (0=Nate, 1=Rosa)
+    uint8_t localTrainerAvatarClass; // +0x4D
+    uint16_t localAvatarGraphicId; // +0x4E (exact live Player MMdl objCode: 0x00E7 Nate / 0x00F0 Rosa / Run / Bike)
+    uint8_t localInOverworld;      // +0x50 (1 when active in Field Overlay 36 with live MMdlSys)
+    uint8_t partnerInteractDir;    // +0x51 (direction player was facing when pressing A on partner)
+    uint16_t partnerInteractSeq;   // +0x52 (incremented by ARM9 hook on fresh A-button press facing Partner MMdl!)
 
-    // Remote Partner State (written by emulator from UDP packets, rendered natively by ARM9 MMdl actor)
-    uint8_t partnerPresent;
-    uint8_t partnerDir;
-    uint8_t partnerMoveAnim;
-    uint8_t partnerMovementMode;
-    uint16_t partnerMapId;
-    int16_t partnerX;
-    int16_t partnerY;
-    int16_t partnerZ;
-    uint16_t partnerLeadSpecies;
-    uint8_t partnerBadgeCount;
-    uint8_t partnerLevelCap;
-    uint8_t partnerTrainerGender;  // Exact character gender chosen on partner device
-    uint8_t partnerTrainerAvatarClass; // Exact battle back-sprite class
-    uint16_t partnerAvatarGraphicId;   // Exact ROM MMdl objCode spawned in FieldActorSystem
+    // Remote Partner State (written by emulator from UDP packets, spawned & moved natively by ARM9 MMdlSys!)
+    uint8_t partnerPresent;        // +0x54
+    uint8_t partnerDir;            // +0x55
+    uint8_t partnerMoveAnim;       // +0x56
+    uint8_t partnerMovementMode;   // +0x57
+    uint16_t partnerMapId;         // +0x58
+    int16_t partnerX;              // +0x5A
+    int16_t partnerY;              // +0x5C
+    int16_t partnerZ;              // +0x5E
+    int32_t partnerFxX;            // +0x60
+    int32_t partnerFxY;            // +0x64
+    int32_t partnerFxZ;            // +0x68
+    uint16_t partnerLeadSpecies;   // +0x6C
+    uint8_t partnerBadgeCount;     // +0x6E
+    uint8_t partnerLevelCap;       // +0x6F
+    uint8_t partnerTrainerGender;  // +0x70
+    uint8_t partnerTrainerAvatarClass; // +0x71
+    uint16_t partnerAvatarGraphicId;   // +0x72 (exact native ROM MMdl objCode spawned in MMdlSys!)
 
     // Wild Encounter & Phenomenon Sync (Host-Authoritative)
-    uint64_t syncedLcgSeed;
-    uint16_t syncedPhenomMapId;
-    int16_t syncedPhenomX;
-    int16_t syncedPhenomY;
-    uint8_t syncedPhenomActive;
-    uint8_t syncedPhenomType;      // 1=shaking grass, 2=dust cloud, 3=bridge shadow, 4=water ripple
-    uint16_t syncedWildSpecies;
-    uint8_t syncedWildLevel;
-    uint8_t effectiveLevelCap;     // Enforced cap during Co-op (protects behind guests & scales ahead battles)
-    uint8_t coopDifficultyTier;    // 0=StandardRom, 1=BalancedCoop2P, 2=HardLegendCoop2P
-    uint8_t battleAiFailoverActive;// 1 if partner disconnected mid-battle and local Gen 5 Partner AI took over
-    uint32_t syncedWildPid;
+    uint64_t syncedLcgSeed;        // +0x74
+    uint16_t syncedPhenomMapId;    // +0x7C
+    int16_t syncedPhenomX;         // +0x7E
+    int16_t syncedPhenomY;         // +0x80
+    uint8_t syncedPhenomActive;    // +0x82
+    uint8_t syncedPhenomType;      // +0x83
+    uint16_t syncedWildSpecies;    // +0x84
+    uint8_t syncedWildLevel;       // +0x86
+    uint8_t effectiveLevelCap;     // +0x87
+    uint8_t coopDifficultyTier;    // +0x88
+    uint8_t battleAiFailoverActive;// +0x89
+    uint16_t reservedPad;          // +0x8A
+    uint32_t syncedWildPid;        // +0x8C
 
     // Co-op Multi Battle Turn-Lockstep Slot (3+3 = 6 max combined party)
-    uint8_t battleState;           // 0=none, 1=invited, 2=active, 3=waiting_turn, 4=turn_ready, 5=ai_failover
-    uint8_t battleKind;            // 0=wild, 1=trainer, 2=gym, 3=story_boss
-    uint16_t battleTurnNumber;
-    uint64_t battleTurnSeed;
-    uint8_t localBattleAction[12];
-    uint8_t partnerBattleAction[12];
-    uint8_t ballThrowOwner;        // 0=none, 1=host, 2=guest (prevents duplicate wild capture)
-    uint8_t battleLevelSyncCap;    // Effective battle cap (0 = disabled)
-    uint8_t maxPartyPerPlayer;     // Always 3 for 2P Co-op Multi-Battle (3 + 3 = 6)
-    uint8_t enemyDoubleAiFlags;    // 0x87 Expert Double/Multi AI when 2P Co-op Scaling active
+    uint8_t battleState;           // +0x90: 0=none, 1=invited, 2=active, 3=waiting_turn, 4=turn_ready, 5=ai_failover
+    uint8_t battleKind;            // +0x91: 0=wild, 1=trainer, 2=gym, 3=story_boss, 4=pvp
+    uint16_t battleTurnNumber;     // +0x92
+    uint64_t battleTurnSeed;       // +0x94
+    uint8_t localBattleAction[12]; // +0x9C
+    uint8_t partnerBattleAction[12]; // +0xA8
+    uint8_t ballThrowOwner;        // +0xB4
+    uint8_t battleLevelSyncCap;    // +0xB5
+    uint8_t maxPartyPerPlayer;     // +0xB6
+    uint8_t enemyDoubleAiFlags;    // +0xB7
 };
 #pragma pack(pop)
 

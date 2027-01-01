@@ -88,9 +88,9 @@ def verify_rom(rom_path: Path) -> dict:
         if ev_size != EXPECTED_EVENT_WORK_SIZE:
             raise ValueError(f"Expected EventWork size 0x{EXPECTED_EVENT_WORK_SIZE:04X}, got 0x{ev_size:04X}")
 
-        # Verify ArenaHi literal (either original 0x023A83A0 or already Co-op patched 0x023A7800)
+        # Verify ArenaHi literal (original 0x023A83A0, legacy 0x023A7800/0x023A7000, or full ARM9 Co-op 0x0237F000)
         arena_hi = struct.unpack_from("<I", arm9, ARENA_HI_ARM9_OFF)[0]
-        if arena_hi not in (ORIGINAL_ARENA_HI, COOP_MAILBOX_RAM):
+        if arena_hi not in (ORIGINAL_ARENA_HI, COOP_MAILBOX_RAM, 0x023A7000, 0x0237F000):
             raise ValueError(f"Unexpected ArenaHi literal: 0x{arena_hi:08X}")
 
         # Verify custom overlays OV9[169], OV9[339], OV9[340], OV9[341]

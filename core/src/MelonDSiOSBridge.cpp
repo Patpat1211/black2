@@ -1,4 +1,5 @@
 #include "MelonDSiOSBridge.h"
+#include "CoopRomPatcher.h"
 
 #include <algorithm>
 #include <array>
@@ -138,7 +139,7 @@ RomVerificationInfo MelonDSiOSBridge::InspectRomFile(const std::string& romPath)
         file.seekg(static_cast<std::streamoff>(arenaPos), std::ios::beg);
         uint32_t arenaHi = 0;
         file.read(reinterpret_cast<char*>(&arenaHi), sizeof(uint32_t));
-        info.hasArenaHiPatch = (arenaHi == RomConstants::kCoopMailboxRamAddr);
+        info.hasArenaHiPatch = (arenaHi == RomConstants::kPatchedArenaHi || arenaHi == RomConstants::kCoopMailboxRamAddr);
     }
 
     info.valid = true;
@@ -193,21 +194,12 @@ bool MelonDSiOSBridge::LoadRom(const std::string& romPath, const std::string& sa
         std::memset(romBuffer.get() + fileSize, 0xFF, paddedSize - fileSize);
     }
 
-    // Optional non-destructive in-memory Co-op ArenaHi patch (OFF by default for 100% pure boot)
+    // Apply full native ARM9 Co-op Engine patch in-memory (idempotent: skips if already patched on disk!)
     inMemoryCoopHookApplied_ = false;
-    if (applyInMemoryCoopHook && fileSize > RomConstants::kArm9FileOffset + RomConstants::kArenaHiArm9FileOffset + 4) {
-        uint32_t arm9Off = 0;
-        std::memcpy(&arm9Off, romBuffer.get() + 0x20, sizeof(uint32_t));
-        const size_t patchPos = static_cast<size_t>(arm9Off) + RomConstants::kArenaHiArm9FileOffset;
-        if (patchPos + 4 <= fileSize) {
-            uint32_t currentVal = 0;
-            std::memcpy(&currentVal, romBuffer.get() + patchPos, sizeof(uint32_t));
-            if (currentVal == RomConstants::kOriginalArenaHi) {
-                const uint32_t newArenaHi = RomConstants::kCoopMailboxRamAddr;
-                std::memcpy(romBuffer.get() + patchPos, &newArenaHi, sizeof(uint32_t));
-                inMemoryCoopHookApplied_ = true;
-            }
-        }
+    if (applyInMemoryCoopHook) {
+        const auto status = CoopRomPatcher::ApplyInMemory(romBuffer.get(), fileSize);
+        inMemoryCoopHookApplied_ =
+            (status == CoopRomPatchStatus::PatchedNow || status == CoopRomPatchStatus::AlreadyPatched);
     }
 
     std::string gameCode(reinterpret_cast<const char*>(romBuffer.get() + 12), 4);
@@ -329,6 +321,9 @@ void MelonDSiOSBridge::RunFrame() {
     const int steps = std::clamp(fastForwardMultiplier_.load(std::memory_order_relaxed), 1, 3);
     for (int i = 0; i < steps; ++i) {
         const uint32_t newlyLatched = latchedPressMask_.exchange(0, std::memory_order_acq_rel);
+        if (newlyLatched != 0) {
+            coopBridge_.NotifyLocalButtonRisingEdge(newlyLatched);
+        }
         for (int b = 0; b < 12; ++b) {
             if ((newlyLatched & (1u << b)) != 0) {
                 minHoldFrames_[b] = std::max<uint8_t>(minHoldFrames_[b], 2);

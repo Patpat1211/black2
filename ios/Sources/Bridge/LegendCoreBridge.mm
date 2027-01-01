@@ -1,10 +1,8 @@
 #import "LegendCoreBridge.h"
 #include "MelonDSiOSBridge.h"
 
-#include <arpa/inet.h>
-#include <ifaddrs.h>
-#include <net/if.h>
 #include <array>
+#include <cstring>
 #include <memory>
 
 static NSString *PlatformNameFromKind(legend::PlatformKind kind) {
@@ -16,10 +14,33 @@ static NSString *PlatformNameFromKind(legend::PlatformKind kind) {
     }
 }
 
+static LegendPartyMonObjC *PartyMonToObjC(const legend::CoopPartyMonSummary &m) {
+    LegendPartyMonObjC *obj = [[LegendPartyMonObjC alloc] init];
+    obj.species = m.species;
+    obj.level = m.level;
+    obj.gender = m.gender;
+    obj.heldItem = m.heldItem;
+    obj.ability = m.ability;
+    obj.nature = m.nature;
+    obj.currentHp = m.currentHp;
+    obj.maxHp = m.maxHp;
+    char nickBuf[25] = {};
+    std::memcpy(nickBuf, m.nickname, 24);
+    char otBuf[21] = {};
+    std::memcpy(otBuf, m.otName, 20);
+    obj.nickname = [NSString stringWithUTF8String:nickBuf] ?: @"";
+    obj.otName = [NSString stringWithUTF8String:otBuf] ?: @"";
+    obj.moves = @[@(m.moves[0]), @(m.moves[1]), @(m.moves[2]), @(m.moves[3])];
+    return obj;
+}
+
 @implementation LegendRomInfoObjC
 @end
 
 @implementation LegendDiscoveredRoomObjC
+@end
+
+@implementation LegendPartyMonObjC
 @end
 
 @implementation LegendCoopHudObjC
@@ -121,24 +142,10 @@ static NSString *PlatformNameFromKind(legend::PlatformKind kind) {
 }
 
 - (NSArray<NSString *> *)localIPv4Addresses {
-    NSMutableArray<NSString *> *results = [NSMutableArray array];
-    struct ifaddrs *interfaces = nullptr;
-    if (getifaddrs(&interfaces) == 0 && interfaces != nullptr) {
-        for (struct ifaddrs *ifa = interfaces; ifa != nullptr; ifa = ifa->ifa_next) {
-            if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
-            if ((ifa->ifa_flags & IFF_UP) == 0 || (ifa->ifa_flags & IFF_LOOPBACK) != 0) continue;
-            NSString *ifName = [NSString stringWithUTF8String:ifa->ifa_name];
-            if (![ifName hasPrefix:@"en"] && ![ifName hasPrefix:@"bridge"]) continue;
-            char addrBuf[INET_ADDRSTRLEN] = {};
-            const auto *sin = reinterpret_cast<const struct sockaddr_in *>(ifa->ifa_addr);
-            if (inet_ntop(AF_INET, &sin->sin_addr, addrBuf, sizeof(addrBuf)) != nullptr) {
-                NSString *ip = [NSString stringWithUTF8String:addrBuf];
-                if (![results containsObject:ip]) {
-                    [results addObject:ip];
-                }
-            }
-        }
-        freeifaddrs(interfaces);
+    auto ips = legend::CoopTransportSocket::GetLocalIPv4Addresses();
+    NSMutableArray<NSString *> *results = [NSMutableArray arrayWithCapacity:ips.size()];
+    for (const auto &ip : ips) {
+        [results addObject:[NSString stringWithUTF8String:ip.c_str()]];
     }
     return results;
 }
@@ -191,6 +198,48 @@ static NSString *PlatformNameFromKind(legend::PlatformKind kind) {
     _bridge->Coop().LeaveRoom(_localEventWorkBuffer.data());
 }
 
+- (BOOL)consumeInGamePartnerInteractTrigger {
+    return _bridge->Coop().ConsumeInGamePartnerInteractTrigger();
+}
+
+- (NSArray<LegendPartyMonObjC *> *)localLiveParty {
+    auto party = _bridge->Coop().GetLocalLiveParty();
+    NSMutableArray<LegendPartyMonObjC *> *arr = [NSMutableArray arrayWithCapacity:party.size()];
+    for (const auto &m : party) {
+        [arr addObject:PartyMonToObjC(m)];
+    }
+    return arr;
+}
+
+- (NSArray<LegendPartyMonObjC *> *)partnerLiveParty {
+    auto party = _bridge->Coop().GetPartnerLiveParty();
+    NSMutableArray<LegendPartyMonObjC *> *arr = [NSMutableArray arrayWithCapacity:party.size()];
+    for (const auto &m : party) {
+        [arr addObject:PartyMonToObjC(m)];
+    }
+    return arr;
+}
+
+- (void)sendInteractRequestKind:(uint8_t)kind {
+    _bridge->Coop().SendInteractRequest(static_cast<legend::CoopInteractKind>(kind));
+}
+
+- (void)respondToPendingInteract:(BOOL)accept {
+    _bridge->Coop().RespondToPendingInteract(accept);
+}
+
+- (void)selectTradeSlot:(int32_t)slotIndex confirmed:(BOOL)confirmed {
+    _bridge->Coop().SelectTradeSlot(slotIndex, confirmed);
+}
+
+- (void)cancelActiveTrade {
+    _bridge->Coop().CancelActiveTrade();
+}
+
+- (void)clearTradeCompletedNotice {
+    _bridge->Coop().ClearTradeCompletedNotice();
+}
+
 - (void)sendBattleInviteKind:(uint8_t)battleKind trainerOrSpeciesId:(uint16_t)targetId {
     _bridge->Coop().SendBattleInvite(battleKind, targetId);
 }
@@ -214,12 +263,17 @@ static NSString *PlatformNameFromKind(legend::PlatformKind kind) {
     hud.guestAheadShieldActive = s.guestAheadShieldActive;
     hud.battleLevelSyncActive = s.battleLevelSyncActive;
     hud.saveStateLocked = s.saveStateLocked;
+    hud.romHookActive = s.romHookActive;
+    hud.localInOverworld = s.localInOverworld;
+    hud.sameMapAsPartner = s.sameMapAsPartner;
     hud.difficultyTier = static_cast<uint8_t>(s.difficultyTier);
     hud.maxPartyPerPlayer = s.maxPartyPerPlayer;
     hud.partnerPartyCount = s.partnerPartyCount;
     hud.rttMs = s.rttMs;
     hud.localMapId = s.localMapId;
     hud.partnerMapId = s.partnerMapId;
+    hud.localX = s.localX;
+    hud.localY = s.localY;
     hud.partnerX = s.partnerX;
     hud.partnerY = s.partnerY;
     hud.localTrainerGender = s.localTrainerGender;
@@ -231,8 +285,24 @@ static NSString *PlatformNameFromKind(legend::PlatformKind kind) {
     hud.effectiveBattleCap = s.effectiveBattleCap;
     hud.pendingBattleInvite = s.pendingBattleInvite;
     hud.pendingBattleKind = s.pendingBattleKind;
-    hud.roomCode = [NSString stringWithUTF8String:s.roomCode.c_str()];
-    hud.partnerName = [NSString stringWithUTF8String:s.partnerName.c_str()];
+
+    hud.pendingInteractKind = s.pendingInteractKind;
+    hud.outgoingInteractKind = s.outgoingInteractKind;
+    hud.tradeSessionActive = s.tradeSessionActive;
+    hud.localTradeSlot = s.localTradeSlot;
+    hud.partnerTradeSlot = s.partnerTradeSlot;
+    hud.localTradeConfirmed = s.localTradeConfirmed;
+    hud.partnerTradeConfirmed = s.partnerTradeConfirmed;
+    if (s.partnerTradeSlot >= 0 && s.partnerTradeOffer.species > 0) {
+        hud.partnerTradeOffer = PartyMonToObjC(s.partnerTradeOffer);
+    } else {
+        hud.partnerTradeOffer = nil;
+    }
+    hud.tradeCompletedNotice = [NSString stringWithUTF8String:s.tradeCompletedNotice.c_str()] ?: @"";
+    hud.lastErrorMessage = [NSString stringWithUTF8String:s.lastErrorMessage.c_str()] ?: @"";
+
+    hud.roomCode = [NSString stringWithUTF8String:s.roomCode.c_str()] ?: @"";
+    hud.partnerName = [NSString stringWithUTF8String:s.partnerName.c_str()] ?: @"";
     hud.partnerPlatformName = PlatformNameFromKind(s.partnerPlatform);
     return hud;
 }

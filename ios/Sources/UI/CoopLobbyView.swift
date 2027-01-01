@@ -17,6 +17,9 @@ struct CoopLobbyView: View {
     @State private var isScanning: Bool = false
     @State private var feedbackMessage: String = ""
 
+    private let pollTimer = Timer.publish(every: 0.35, on: .main, in: .common).autoconnect()
+    private let autoScanTimer = Timer.publish(every: 2.2, on: .main, in: .common).autoconnect()
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -24,6 +27,12 @@ struct CoopLobbyView: View {
 
                 ScrollView {
                     VStack(spacing: 16) {
+                        if appState.hudStatus.connected {
+                            connectedWorldBanner
+                        } else if appState.hudStatus.isHost {
+                            hostingWaitingBanner
+                        }
+
                         Picker("Chế độ", selection: $selectedTab) {
                             Text("Tạo phòng (Host)").tag(0)
                             Text("Vào phòng (Join)").tag(1)
@@ -34,6 +43,19 @@ struct CoopLobbyView: View {
                             hostSection
                         } else {
                             joinSection
+                        }
+
+                        if !appState.hudStatus.lastErrorMessage.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                Text(appState.hudStatus.lastErrorMessage)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.white)
+                                Spacer()
+                            }
+                            .padding(12)
+                            .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
 
                         if !feedbackMessage.isEmpty {
@@ -53,10 +75,24 @@ struct CoopLobbyView: View {
                     .padding()
                 }
             }
-            .navigationTitle("Phòng Co-op iOS ↔ Android")
+            .navigationTitle("Phòng Co-op Thế Giới Chung")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 localIps = appState.bridge.localIPv4Addresses()
+                appState.refreshCoopHud()
+                appState.bonjourManager.startBrowsing()
+                scanLan(silent: true)
+            }
+            .onDisappear {
+                appState.bonjourManager.stopBrowsing()
+            }
+            .onReceive(pollTimer) { _ in
+                appState.refreshCoopHud()
+            }
+            .onReceive(autoScanTimer) { _ in
+                if selectedTab == 1 && !appState.hudStatus.connected && !isScanning {
+                    scanLan(silent: true)
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -65,6 +101,88 @@ struct CoopLobbyView: View {
                 }
             }
         }
+    }
+
+    private var connectedWorldBanner: some View {
+        LegendGlassCard(skin: layoutStore.skin) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 11, height: 11)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("ĐÃ KẾT NỐI VỚI \(appState.hudStatus.partnerName.uppercased())")
+                            .font(.subheadline.weight(.black))
+                            .foregroundStyle(.mint)
+                        Text("Nhân vật đồng đội: \(appState.hudStatus.partnerTrainerGender == 1 ? "Rosa (Nữ)" : "Nate (Nam)") · \(appState.hudStatus.partnerPlatformName) · \(max(1, appState.hudStatus.rttMs))ms")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.82))
+                    }
+                    Spacer()
+                }
+
+                Text("Hai máy đã nối mạng trực tiếp P2P! Vào game đứng cùng bản đồ (ví dụ trước cửa Gym 1 Aspertia City) sẽ thấy nhân vật của nhau hiện ngay trong thế giới DS, lại gần bấm A để hỏi Trade hoặc Battle.")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.75))
+
+                HStack(spacing: 10) {
+                    Button {
+                        dismiss()
+                        if !appState.isPlaying && appState.romURL != nil {
+                            appState.launchGame()
+                        }
+                    } label: {
+                        Label(appState.isPlaying ? "Quay lại Thế Giới Chung" : "Vào Thế Giới Chung Ngay", systemImage: "play.fill")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color.mint, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(role: .destructive) {
+                        appState.bonjourManager.stopAdvertising()
+                        appState.bridge.leaveRoom()
+                        appState.refreshCoopHud()
+                        feedbackMessage = "Đã ngắt kết nối phòng Co-op."
+                    } label: {
+                        Text("Thoát")
+                            .font(.caption.bold())
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .background(Color.red.opacity(0.16), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var hostingWaitingBanner: some View {
+        HStack(spacing: 10) {
+            ProgressView().tint(.mint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Đang mở phòng \(appState.hudStatus.roomCode) · Đang phát sóng Bonjour & LAN")
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
+                Text("Máy thứ 2 chỉ cần mở tab Vào phòng (Join) cùng Wi-Fi/Hotspot là thấy ngay!")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.72))
+            }
+            Spacer()
+            Button("Tắt") {
+                appState.bonjourManager.stopAdvertising()
+                appState.bridge.leaveRoom()
+                appState.refreshCoopHud()
+            }
+            .font(.caption2.bold())
+            .foregroundStyle(.orange)
+        }
+        .padding(12)
+        .background(Color.cyan.opacity(0.15), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.cyan.opacity(0.45), lineWidth: 1))
     }
 
     private var hostSection: some View {
@@ -116,12 +234,12 @@ struct CoopLobbyView: View {
 
             LegendGlassCard(skin: layoutStore.skin, cornerRadius: 18, padding: 14) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("Luật chơi Co-op 2 người tích hợp", systemImage: "shield.lefthalf.filled")
+                    Label("Thế giới chung trực tiếp trên ROM NDS", systemImage: "cpu.fill")
                         .font(.caption.bold())
                         .foregroundStyle(layoutStore.skin.accent)
-                    Text("• Đánh Gym 6 con / Boss: mỗi người chọn tối đa 3 Pokémon (3 + 3 = 6) đấu 2v2.\n• Nhân vật hiển thị đồng bộ theo đúng Nam (Nate) / Nữ (Rosa) & đồ họa gốc từ RAM.\n• Nếu đồng đội rớt mạng giữa trận, Partner AI lập tức tiếp quản 3 Pokémon của họ để trận đánh không bị treo (cho phép nối lại trong 30 giây).")
+                    Text("• Patch trực tiếp nhân ARM9 của ROM Legend Black 2: nhân vật Nate/Rosa của bạn bè xuất hiện thật trên bản đồ 3D DS (0 delay, không vẽ đè giả).\n• Lại gần đồng đội bấm A để hỏi Giao Dịch Pokémon (Trade trực tiếp RAM) hoặc Thách Đấu PvP / Co-op 3+3.\n• Chạy nền mạng 120Hz: mở phòng ngay từ Trang Chủ hoặc trong game đều nhận lời mời tức thì.")
                         .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.72))
+                        .foregroundStyle(.white.opacity(0.74))
                 }
             }
 
@@ -135,9 +253,21 @@ struct CoopLobbyView: View {
                     enableWildSync: enableWildSync,
                     difficultyTier: difficultyTier
                 )
-                feedbackMessage = ok
-                    ? "Đã mở phòng \(roomCode) (UDP :\(udpPort)). Máy iOS/Android cùng Wi-Fi hoặc Hotspot bấm Quét phòng là thấy ngay!"
-                    : "Không thể mở cổng UDP \(udpPort)."
+                if ok {
+                    localIps = appState.bridge.localIPv4Addresses()
+                    appState.bonjourManager.startAdvertising(
+                        roomCode: roomCode,
+                        trainerName: appState.trainerName,
+                        gender: appState.selectedCharacterGender,
+                        udpPort: udpPort,
+                        badgeCount: 0,
+                        levelCap: 13,
+                        localIps: localIps
+                    )
+                    feedbackMessage = "Đã mở phòng \(roomCode) (UDP :\(udpPort) + Bonjour). Máy kia vào tab Vào phòng là thấy ngay!"
+                } else {
+                    feedbackMessage = "Không thể mở cổng UDP \(udpPort)."
+                }
                 appState.refreshCoopHud()
             } label: {
                 Label("Mở phòng Host ngay", systemImage: "antenna.radiowaves.left.and.right")
@@ -155,10 +285,10 @@ struct CoopLobbyView: View {
             LegendGlassCard(skin: layoutStore.skin) {
                 VStack(alignment: .leading, spacing: 12) {
                     Button {
-                        scanLan()
+                        scanLan(silent: false)
                     } label: {
                         HStack {
-                            Label(isScanning ? "Đang quét Wi-Fi / Hotspot..." : "Quét phòng iOS & Android quanh đây", systemImage: "magnifyingglass")
+                            Label(isScanning ? "Đang quét Wi-Fi / Hotspot..." : "Quét lại phòng iOS & Android quanh đây", systemImage: "magnifyingglass")
                                 .font(.subheadline.bold())
                             Spacer()
                             if isScanning { ProgressView().tint(.white) }
@@ -170,37 +300,30 @@ struct CoopLobbyView: View {
                     }
                     .disabled(isScanning)
 
-                    if discoveredRooms.isEmpty {
-                        Text("Chưa thấy phòng nào. Hãy đảm bảo 2 máy cùng Wi-Fi / Phát Wi-Fi Hotspot hoặc nhập IP Host bên dưới.")
+                    // Native Apple Bonjour hosts (instant <0.3s discovery on iPhone Wi-Fi & Hotspot!)
+                    ForEach(appState.bonjourManager.discoveredHosts) { host in
+                        roomRow(
+                            title: "\(host.trainerName) (\(host.gender == 1 ? "Rosa" : "Nate")) [\(host.platformName) · Bonjour] · \(host.roomCode)",
+                            subtitle: "IP \(host.ip):\(host.port) · Huy hiệu \(host.badgeCount) · LvCap \(host.levelCap)",
+                            ip: host.ip,
+                            port: host.port
+                        )
+                    }
+
+                    // UDP multi-subnet LAN rooms (iOS <-> Android cross-play)
+                    ForEach(Array(filteredUdpRooms.enumerated()), id: \.offset) { _, room in
+                        roomRow(
+                            title: "\(room.trainerName) (\(room.hostTrainerGender == 1 ? "Rosa" : "Nate")) [\(room.platformName)] · \(room.roomCode)",
+                            subtitle: "IP \(room.endpointText) · Huy hiệu \(room.badgeCount) · LvCap \(room.hostLevelCap) · \(room.rttMs)ms",
+                            ip: room.ip,
+                            port: room.port
+                        )
+                    }
+
+                    if appState.bonjourManager.discoveredHosts.isEmpty && discoveredRooms.isEmpty {
+                        Text("Đang tự động dò phòng mỗi 2 giây qua Bonjour & LAN... Hãy bật Host trên máy kia (cùng Wi-Fi hoặc điểm phát sóng Hotspot) hoặc nhập IP bên dưới.")
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.62))
-                    } else {
-                        ForEach(Array(discoveredRooms.enumerated()), id: \.offset) { _, room in
-                            Button {
-                                joinHost(ip: room.ip, port: room.port)
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text("\(room.trainerName) (\(room.hostTrainerGender == 1 ? "Rosa" : "Nate")) [\(room.platformName)] · \(room.roomCode)")
-                                            .font(.subheadline.bold())
-                                            .foregroundStyle(.white)
-                                        Text("Huy hiệu: \(room.badgeCount) · LvCap: \(room.hostLevelCap) · \(room.hostInBattle ? "Đang đánh (vào chờ)" : "Sẵn sàng") · \(room.rttMs)ms")
-                                            .font(.caption2)
-                                            .foregroundStyle(.white.opacity(0.68))
-                                    }
-                                    Spacer()
-                                    Text("Vào")
-                                        .font(.caption.bold())
-                                        .foregroundStyle(.black)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(layoutStore.skin.accent, in: Capsule())
-                                }
-                                .padding(10)
-                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
+                            .foregroundStyle(.white.opacity(0.65))
                     }
                 }
             }
@@ -209,7 +332,7 @@ struct CoopLobbyView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Kết nối trực tiếp theo IP (iOS ↔ Android)")
                         .font(.subheadline.bold())
-                    TextField("Ví dụ: 192.168.43.1", text: $manualHostIp)
+                    TextField("Ví dụ: 172.20.10.1 hoặc 192.168.1.15", text: $manualHostIp)
                         .keyboardType(.decimalPad)
                         .padding(11)
                         .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -230,14 +353,49 @@ struct CoopLobbyView: View {
         }
     }
 
-    private func scanLan() {
+    private var filteredUdpRooms: [LegendDiscoveredRoomObjC] {
+        let bonjourKeys = Set(appState.bonjourManager.discoveredHosts.map { "\($0.ip):\($0.port)" })
+        return discoveredRooms.filter { !bonjourKeys.contains("\($0.ip):\($0.port)") }
+    }
+
+    private func roomRow(title: String, subtitle: String, ip: String, port: UInt16) -> some View {
+        Button {
+            joinHost(ip: ip, port: port)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.white)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.70))
+                }
+                Spacer()
+                Text("Vào")
+                    .font(.caption.bold())
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 7)
+                    .background(layoutStore.skin.accent, in: Capsule())
+            }
+            .padding(10)
+            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func scanLan(silent: Bool) {
         isScanning = true
         DispatchQueue.global(qos: .userInitiated).async {
             let found = appState.bridge.discoverLanRooms(onPort: udpPort, timeoutMs: 450)
             DispatchQueue.main.async {
                 discoveredRooms = found
                 isScanning = false
-                feedbackMessage = found.isEmpty ? "Không tìm thấy phòng LAN." : "Tìm thấy \(found.count) phòng Co-op."
+                if !silent {
+                    let total = found.count + appState.bonjourManager.discoveredHosts.count
+                    feedbackMessage = total == 0 ? "Chưa tìm thấy phòng LAN/Bonjour." : "Tìm thấy \(total) phòng Co-op sẵn sàng!"
+                }
             }
         }
     }
@@ -247,7 +405,7 @@ struct CoopLobbyView: View {
         appState.syncLocalCharacterToBridge()
         let ok = appState.bridge.joinRoom(atIp: ip, port: port, guestBadgeMask: 0, guestConfig0: 0)
         feedbackMessage = ok
-            ? "Đã gửi yêu cầu tham gia tới \(ip):\(port). Nếu Host đang đánh dở trận, bạn sẽ vào chế độ chờ và tự đồng bộ ngay khi trận kết thúc."
+            ? "Đang bắt tay P2P với \(ip):\(port) (tự động gửi lại đảm bảo không mất gói)..."
             : "Không thể kết nối tới \(ip):\(port)."
         appState.refreshCoopHud()
     }
@@ -256,4 +414,8 @@ struct CoopLobbyView: View {
         let chars = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
         return String((0..<6).map { _ in chars.randomElement()! })
     }
+}
+
+private extension LegendDiscoveredRoomObjC {
+    var endpointText: String { "\(ip):\(port)" }
 }

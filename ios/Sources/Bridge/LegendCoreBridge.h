@@ -30,6 +30,20 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) uint32_t rttMs;
 @end
 
+@interface LegendPartyMonObjC : NSObject
+@property (nonatomic, assign) uint16_t species;
+@property (nonatomic, assign) uint8_t level;
+@property (nonatomic, assign) uint8_t gender;
+@property (nonatomic, assign) uint16_t heldItem;
+@property (nonatomic, assign) uint8_t ability;
+@property (nonatomic, assign) uint8_t nature;
+@property (nonatomic, assign) uint16_t currentHp;
+@property (nonatomic, assign) uint16_t maxHp;
+@property (nonatomic, copy) NSString *nickname;
+@property (nonatomic, copy) NSString *otName;
+@property (nonatomic, copy) NSArray<NSNumber *> *moves;
+@end
+
 @interface LegendCoopHudObjC : NSObject
 @property (nonatomic, assign) BOOL connected;
 @property (nonatomic, assign) BOOL isHost;
@@ -39,12 +53,17 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL guestAheadShieldActive;
 @property (nonatomic, assign) BOOL battleLevelSyncActive;
 @property (nonatomic, assign) BOOL saveStateLocked;
+@property (nonatomic, assign) BOOL romHookActive;
+@property (nonatomic, assign) BOOL localInOverworld;
+@property (nonatomic, assign) BOOL sameMapAsPartner;
 @property (nonatomic, assign) uint8_t difficultyTier;
 @property (nonatomic, assign) uint8_t maxPartyPerPlayer;
 @property (nonatomic, assign) uint8_t partnerPartyCount;
 @property (nonatomic, assign) uint32_t rttMs;
 @property (nonatomic, assign) uint16_t localMapId;
 @property (nonatomic, assign) uint16_t partnerMapId;
+@property (nonatomic, assign) int16_t localX;
+@property (nonatomic, assign) int16_t localY;
 @property (nonatomic, assign) int16_t partnerX;
 @property (nonatomic, assign) int16_t partnerY;
 @property (nonatomic, assign) uint8_t localTrainerGender;
@@ -56,6 +75,19 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) uint8_t effectiveBattleCap;
 @property (nonatomic, assign) BOOL pendingBattleInvite;
 @property (nonatomic, assign) uint8_t pendingBattleKind;
+
+// Joined-World In-Game Partner Interaction & Live Trade
+@property (nonatomic, assign) uint8_t pendingInteractKind;
+@property (nonatomic, assign) uint8_t outgoingInteractKind;
+@property (nonatomic, assign) BOOL tradeSessionActive;
+@property (nonatomic, assign) int32_t localTradeSlot;
+@property (nonatomic, assign) int32_t partnerTradeSlot;
+@property (nonatomic, assign) BOOL localTradeConfirmed;
+@property (nonatomic, assign) BOOL partnerTradeConfirmed;
+@property (nonatomic, strong, nullable) LegendPartyMonObjC *partnerTradeOffer;
+@property (nonatomic, copy) NSString *tradeCompletedNotice;
+@property (nonatomic, copy) NSString *lastErrorMessage;
+
 @property (nonatomic, copy) NSString *roomCode;
 @property (nonatomic, copy) NSString *partnerName;
 @property (nonatomic, copy) NSString *partnerPlatformName;
@@ -92,6 +124,17 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSArray<LegendDiscoveredRoomObjC *> *)discoverLanRoomsOnPort:(uint16_t)udpPort timeoutMs:(uint32_t)timeoutMs NS_SWIFT_NAME(discoverLanRooms(onPort:timeoutMs:));
 - (BOOL)joinRoomAtIp:(NSString *)ip port:(uint16_t)port guestBadgeMask:(uint8_t)badgeMask guestConfig0:(uint16_t)config0 NS_SWIFT_NAME(joinRoom(atIp:port:guestBadgeMask:guestConfig0:));
 - (void)leaveRoom NS_SWIFT_NAME(leaveRoom());
+
+// Joined-World In-Game Interaction (A-button facing partner) & Live 220-Byte Gen 5 Trade
+- (BOOL)consumeInGamePartnerInteractTrigger NS_SWIFT_NAME(consumeInGamePartnerInteractTrigger());
+- (NSArray<LegendPartyMonObjC *> *)localLiveParty NS_SWIFT_NAME(localLiveParty());
+- (NSArray<LegendPartyMonObjC *> *)partnerLiveParty NS_SWIFT_NAME(partnerLiveParty());
+- (void)sendInteractRequestKind:(uint8_t)kind NS_SWIFT_NAME(sendInteractRequest(kind:));
+- (void)respondToPendingInteract:(BOOL)accept NS_SWIFT_NAME(respondToPendingInteract(_:));
+- (void)selectTradeSlot:(int32_t)slotIndex confirmed:(BOOL)confirmed NS_SWIFT_NAME(selectTradeSlot(_:confirmed:));
+- (void)cancelActiveTrade NS_SWIFT_NAME(cancelActiveTrade());
+- (void)clearTradeCompletedNotice NS_SWIFT_NAME(clearTradeCompletedNotice());
+
 - (void)sendBattleInviteKind:(uint8_t)battleKind trainerOrSpeciesId:(uint16_t)targetId NS_SWIFT_NAME(sendBattleInvite(kind:trainerOrSpeciesId:));
 - (void)acceptPendingBattleInvite NS_SWIFT_NAME(acceptPendingBattleInvite());
 - (void)endCoopBattle NS_SWIFT_NAME(endCoopBattle());

@@ -18,6 +18,7 @@ enum class CoopPacketType : uint8_t {
     Ping = 0x05,
     Pong = 0x06,
     Goodbye = 0x07,
+    Ack = 0x08,
 
     OverworldState = 0x10,
     EventWorkDelta = 0x11,
@@ -29,7 +30,23 @@ enum class CoopPacketType : uint8_t {
     BattleTurnLockstep = 0x22,
     BattleEnd = 0x23,
 
+    // Joined-World In-Game Partner Interaction & Live 220-Byte Gen 5 Trade
+    InteractRequest = 0x24,
+    InteractReply = 0x25,
+    PartySummarySync = 0x26,
+    TradeOffer = 0x27,
+    TradeCommit = 0x28,
+    TradeCompleteAck = 0x29,
+
     RelayBind = 0x30,
+    Dsr1RelayPacket = 0x31,
+};
+
+enum class CoopInteractKind : uint8_t {
+    None = 0,
+    Trade = 1,
+    PvpBattle = 2,
+    CoopMultiBattle = 3,
 };
 
 enum class PlatformKind : uint8_t {
@@ -91,6 +108,25 @@ struct CoopBattleMonSlot {
     uint16_t spd;
 };
 
+struct CoopPartyMonSummary {
+    uint16_t species;
+    uint8_t level;
+    uint8_t gender;            // 0=Male, 1=Female, 2=Genderless
+    uint16_t heldItem;
+    uint8_t ability;
+    uint8_t nature;
+    uint16_t moves[4];
+    uint16_t currentHp;
+    uint16_t maxHp;
+    uint16_t atk;
+    uint16_t def;
+    uint16_t spe;
+    uint16_t spa;
+    uint16_t spd;
+    char nickname[24];
+    char otName[20];
+};
+
 struct DiscoverReplyPayload {
     uint8_t platform;          // PlatformKind
     uint8_t badgeCount;
@@ -117,7 +153,7 @@ struct HelloPayload {
     uint8_t trainerGender;     // 0=Nate (Nam), 1=Rosa (Nu)
     uint8_t trainerAvatarClass;
     uint8_t isReconnect;       // 1 if reconnecting within 30s grace window
-    uint16_t avatarGraphicId;  // Exact native ROM MMdl objCode
+    uint16_t avatarGraphicId;  // Exact native ROM MMdl objCode (0x00E7 Nate / 0x00F0 Rosa)
     uint16_t reserved;
     char romGameCode[4];
     uint8_t romSha256Prefix[8];
@@ -157,6 +193,10 @@ struct OverworldStatePayload {
     uint8_t trainerGender;     // Exact chosen character (0=Nate, 1=Rosa)
     uint8_t trainerAvatarClass;
     uint16_t avatarGraphicId;  // Exact native ROM MMdl sprite ID (never fake UI overlay!)
+    // Extended smooth sub-tile world fx32 coordinates (backwards-compatible tail!)
+    int32_t fxX;
+    int32_t fxY;
+    int32_t fxZ;
 };
 
 struct EventDeltaPayload {
@@ -180,12 +220,12 @@ struct WildSpawnSyncPayload {
 };
 
 struct BattleInvitePayload {
-    uint8_t battleKind;        // 0=wild, 1=trainer, 2=gym, 3=story_boss
+    uint8_t battleKind;        // 0=wild, 1=trainer, 2=gym, 3=story_boss, 4=pvp
     uint8_t effectiveLevelCap;
     uint16_t mapId;
     uint16_t trainerOrSpeciesId;
     uint8_t difficultyTier;    // CoopDifficultyTier
-    uint8_t maxPartyPerPlayer; // Always 3 (3+3=6)
+    uint8_t maxPartyPerPlayer; // 3 for Co-op Multi, up to 6 for PvP
     uint64_t initialBattleSeed;
     uint8_t senderPartyCount;  // 1..3
     uint8_t senderTrainerGender;
@@ -195,7 +235,7 @@ struct BattleInvitePayload {
 };
 
 struct BattleJoinPayload {
-    uint8_t accepted;          // 1 = joined 3+3 multi battle
+    uint8_t accepted;          // 1 = joined battle
     uint8_t joinerPartyCount;  // 1..3
     uint8_t joinerTrainerGender;
     uint8_t joinerAvatarClass;
@@ -211,6 +251,44 @@ struct BattleTurnLockstepPayload {
     uint8_t targetSlot;
     uint8_t ballMutexGranted;  // Host sets 1 for the single player allowed to throw Poké Ball this turn
     uint64_t turnRngSeed;
+};
+
+struct InteractRequestPayload {
+    uint8_t kind;              // CoopInteractKind: 1=Trade, 2=PvpBattle, 3=CoopMultiBattle
+    uint8_t senderGender;      // 0=Nate, 1=Rosa
+    uint16_t mapId;
+    char senderName[20];
+};
+
+struct InteractReplyPayload {
+    uint8_t kind;              // CoopInteractKind
+    uint8_t accepted;          // 1=yes, 0=no
+    uint16_t reserved;
+};
+
+struct PartySummarySyncPayload {
+    uint8_t count;             // 0..6
+    uint8_t reserved[3];
+    CoopPartyMonSummary mons[6];
+};
+
+struct TradeOfferPayload {
+    uint8_t selectedSlot;      // 0..5, or 0xFF if none selected
+    uint8_t confirmed;         // 1 if player locked/confirmed trade
+    uint8_t cancelled;         // 1 if player closed/cancelled trade
+    uint8_t reserved;
+    CoopPartyMonSummary summary;
+};
+
+struct TradeCommitPayload {
+    uint32_t tradeId;
+    uint8_t slotIndex;
+    uint8_t reserved[3];
+    uint8_t rawPartyPokemon220[220];
+};
+
+struct TradeCompleteAckPayload {
+    uint32_t tradeId;
 };
 
 struct WorldSnapshotChunkPayload {

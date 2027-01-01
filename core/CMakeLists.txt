@@ -13,6 +13,8 @@ add_library(legend_coop_core STATIC
     src/ShadowWorldManager.cpp
     src/CoopProtocol.cpp
     src/CoopTransportSocket.cpp
+    src/Gen5PartyCrypto.cpp
+    src/CoopRomPatcher.cpp
     src/CoopMemoryBridge.cpp
 )
 

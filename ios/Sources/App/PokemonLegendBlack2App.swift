@@ -28,6 +28,7 @@ struct PokemonLegendBlack2App: App {
 
 final class LegendAppState: ObservableObject {
     let bridge = LegendCoreBridge()
+    let bonjourManager = BonjourCoopManager()
 
     @Published var romURL: URL?
     @Published var romInfo: LegendRomInfoObjC?
@@ -36,7 +37,7 @@ final class LegendAppState: ObservableObject {
     @Published var isImportingRom: Bool = false
     @Published var trainerName: String = UIDevice.current.name
     @Published var selectedCharacterGender: UInt8 = 0 // 0 = Nate (Nam), 1 = Rosa (Nữ) — auto-synced from MyStatus RAM
-    @Published var applyInMemoryCoopHook: Bool = false // OFF by default for 100% pure unmodified ROM boot
+    @Published var applyInMemoryCoopHook: Bool = true // ON by default: enables native ARM9 MMdl partner actor & live RAM Trade/Battle!
     @Published var fastForwardMultiplier: Int = 1
     @Published var statusBanner: String = "Chưa chọn file ROM (.nds)"
     @Published var hudStatus: LegendCoopHudObjC = LegendCoopHudObjC()
@@ -277,7 +278,7 @@ final class LegendAppState: ObservableObject {
     }
 
     func syncLocalCharacterToBridge() {
-        let graphicId: UInt16 = selectedCharacterGender == 1 ? 0x0001 : 0x0000
+        let graphicId: UInt16 = selectedCharacterGender == 1 ? 0x00F0 : 0x00E7
         let avatarClass: UInt8 = selectedCharacterGender == 1 ? 2 : 1
         bridge.setLocalCharacter(
             gender: selectedCharacterGender,
@@ -318,6 +319,7 @@ final class LegendAppState: ObservableObject {
     }
 
     func stopGame() {
+        bonjourManager.stopAdvertising()
         bridge.leaveRoom()
         bridge.unloadRom()
         isPlaying = false

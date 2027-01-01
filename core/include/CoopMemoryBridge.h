@@ -2,14 +2,18 @@
 
 #include "CoopProtocol.h"
 #include "CoopTransportSocket.h"
+#include "Gen5PartyCrypto.h"
 #include "LegendRomConstants.h"
 #include "ShadowWorldManager.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace legend {
@@ -23,6 +27,9 @@ struct CoopHudStatus {
     bool guestAheadShieldActive = false;
     bool battleLevelSyncActive = false;
     bool saveStateLocked = false;
+    bool romHookActive = false;
+    bool localInOverworld = false;
+    bool sameMapAsPartner = false;
     CoopSessionPhase sessionPhase = CoopSessionPhase::Offline;
     CoopDifficultyTier difficultyTier = CoopDifficultyTier::BalancedCoop2P;
     uint8_t maxPartyPerPlayer = RomConstants::kMaxCoopPartyPerPlayer;
@@ -30,6 +37,8 @@ struct CoopHudStatus {
     uint32_t rttMs = 0;
     uint16_t localMapId = 0;
     uint16_t partnerMapId = 0;
+    int16_t localX = 0;
+    int16_t localY = 0;
     int16_t partnerX = 0;
     int16_t partnerY = 0;
     uint8_t localTrainerGender = 0;       // 0=Nate (Nam), 1=Rosa (Nu)
@@ -42,6 +51,19 @@ struct CoopHudStatus {
     uint8_t effectiveBattleCap = 0;
     bool pendingBattleInvite = false;
     uint8_t pendingBattleKind = 0;
+
+    // Joined-world Partner Interaction & Live Trade state
+    uint8_t pendingInteractKind = 0;      // CoopInteractKind received from partner
+    uint8_t outgoingInteractKind = 0;     // CoopInteractKind awaiting partner reply
+    bool tradeSessionActive = false;
+    int32_t localTradeSlot = -1;
+    int32_t partnerTradeSlot = -1;
+    bool localTradeConfirmed = false;
+    bool partnerTradeConfirmed = false;
+    CoopPartyMonSummary partnerTradeOffer{};
+    std::string tradeCompletedNotice;
+    std::string lastErrorMessage;
+
     std::string roomCode;
     std::string partnerName;
     PlatformKind partnerPlatform = PlatformKind::Unknown;
@@ -57,13 +79,13 @@ public:
     void SetLocalTrainerName(const std::string& name);
 
     // Synchronizes the player's actual chosen character (0=Nate/Nam, 1=Rosa/Nu) & native ROM MMdl graphic ID
-    // (Walk/Run/Bike/Surf/Costume). When ARM9 hook is active, RAM MyStatus/FieldPlayer overrides this automatically.
+    // (0x00E7 Nate / 0x00F0 Rosa). When ARM9 hook is active, live MainRAM MyStatus/MMdl overrides this automatically.
     void SetLocalCharacterProfile(uint8_t trainerGender, uint16_t avatarGraphicId, uint8_t trainerAvatarClass = 0);
 
     // Sets local player's active 1..3 Pokémon snapshot for 3+3=6 Co-op Multi-Battles & mid-battle AI failover
     void SetLocalBattleRoster3(const std::vector<CoopBattleMonSlot>& selectedUpTo3);
 
-    // Host/Join session controls (cross-platform iOS <-> Android)
+    // Host/Join session controls (always-on background 120 Hz network pump works even on Home Screen!)
     bool StartHost(
         uint16_t udpPort,
         const std::string& roomCode,
@@ -71,7 +93,7 @@ public:
         bool enableWildSync,
         CoopDifficultyTier difficultyTier = CoopDifficultyTier::BalancedCoop2P
     );
-    std::vector<DiscoveredRoom> DiscoverLanRooms(uint16_t udpPort, uint32_t timeoutMs = 400);
+    std::vector<DiscoveredRoom> DiscoverLanRooms(uint16_t udpPort, uint32_t timeoutMs = 450);
     bool JoinRoom(
         const PeerEndpoint& hostEndpoint,
         const uint8_t* guestEventWork,
@@ -83,6 +105,20 @@ public:
 
     // Called every VBlank (60 Hz) from melonDS::NDS::RunFrame() — 0-delay local rendering
     void OnVBlankFrame(uint32_t frameCounter);
+
+    // Called from MelonDSiOSBridge::RunFrame() on newly pressed DS buttons to detect A-button facing partner!
+    void NotifyLocalButtonRisingEdge(uint32_t newlyPressedMask);
+
+    // Live DS RAM Party & Joined-World Partner Interaction (A-button facing Partner MMdl!)
+    bool ConsumeInGamePartnerInteractTrigger();
+    std::vector<CoopPartyMonSummary> GetLocalLiveParty() const;
+    std::vector<CoopPartyMonSummary> GetPartnerLiveParty() const;
+
+    void SendInteractRequest(CoopInteractKind kind);
+    void RespondToPendingInteract(bool accept);
+    void SelectTradeSlot(int32_t slotIndex, bool confirmed);
+    void CancelActiveTrade();
+    void ClearTradeCompletedNotice();
 
     // Battle & Event triggers invoked by UI or ARM9 hook
     void SetLocalInSoloBattle(bool inSoloBattle);
@@ -102,20 +138,47 @@ public:
     ShadowWorldManager& ShadowWorld() { return shadowWorld_; }
 
 private:
+    struct PendingReliablePacket {
+        uint32_t seq = 0;
+        PeerEndpoint dest{};
+        std::vector<uint8_t> bytes;
+        int64_t lastSentMs = 0;
+        uint32_t retries = 0;
+    };
+
+    void StartNetworkThreadLocked();
+    void StopNetworkThread();
+    void NetworkThreadLoop();
+
+    void SendReliableLocked(const PeerEndpoint& dest, CoopPacketType type, const void* payload, size_t payloadLen);
+    void PumpReliableOutboxLocked(int64_t nowMs);
+    bool IsDuplicateReliableSeqLocked(uint32_t seq);
+
     void ServiceLbc1Mailbox(uint32_t frameCounter);
     void ServiceDsr1LegacyMailbox(uint32_t frameCounter);
+    void RefreshLocalLivePartyLocked();
+    void TryCommitTradeLocked();
+    void ApplyIncomingTradePokemonLocked(uint8_t localSlot, const uint8_t raw220[220]);
+    void ScanAndBroadcastEventDeltasLocked();
+
     void PumpNetworkReceive(uint32_t frameCounter);
     void HandlePacket(const PeerEndpoint& sender, const PacketHeader& hdr, const std::vector<uint8_t>& payload, uint32_t frameCounter);
     void SendWorldSnapshotToPeer(const PeerEndpoint& dest);
+    void SendPartySummaryLocked();
     void TriggerMidBattleAiFailoverLocked(uint32_t frameCounter);
+    void ResetTradeStateLocked();
 
     uint32_t ReadRam32(uint32_t addr) const;
     void WriteRam32(uint32_t addr, uint32_t val);
     bool ReadRamBytes(uint32_t addr, void* outBuf, size_t len) const;
     bool WriteRamBytes(uint32_t addr, const void* inBuf, size_t len);
+    static int64_t NowMs();
 
     PlatformKind localPlatform_;
     mutable std::mutex mutex_;
+
+    std::atomic<bool> netThreadStop_{false};
+    std::thread networkThread_;
 
     uint8_t* mainRam_ = nullptr;
     size_t mainRamSize_ = 0;
@@ -134,15 +197,30 @@ private:
     bool levelSyncEnabled_ = true;
     bool wildSyncEnabled_ = true;
     bool dsr1OnlineActive_ = false;
+    bool romHookActive_ = false;
+    bool localInOverworld_ = false;
     CoopDifficultyTier difficultyTier_ = CoopDifficultyTier::BalancedCoop2P;
 
     uint32_t sessionId_ = 0;
     uint32_t nextSeq_ = 1;
     uint32_t lastAckedSeq_ = 0;
     uint32_t lastPingSentFrame_ = 0;
+    int64_t lastPingSentMs_ = 0;
     uint32_t lastPeerRxFrame_ = 0;
     uint32_t lastFrameCounter_ = 0;
     uint32_t rttMs_ = 0;
+
+    // Reliable delivery outbox + deduplication window
+    std::vector<PendingReliablePacket> reliableOutbox_;
+    std::deque<uint32_t> seenPeerReliableSeqs_;
+
+    // Live ARM9 RAM pointers discovered by CoopArm9_OnFrame
+    uint32_t livePokePartyPtr_ = 0;
+    uint32_t liveMyStatusPtr_ = 0;
+    uint32_t liveZukanPtr_ = 0;
+    uint32_t liveEventWorkPtr_ = 0;
+    uint16_t lastSeenInteractSeq_ = 0;
+    bool inGameInteractPending_ = false;
 
     // 30-second reconnect grace window if a player drops mid-session / mid-battle
     uint32_t reconnectWindowUntilFrame_ = 0;
@@ -152,9 +230,12 @@ private:
     PeerEndpoint peerEndpoint_{};
     std::string partnerName_;
     PlatformKind partnerPlatform_ = PlatformKind::Unknown;
+    std::string lastErrorMessage_;
 
     // Local/Host state cache
     std::array<uint8_t, RomConstants::kEventWorkSize> hostEventWorkCache_{};
+    std::array<uint8_t, RomConstants::kEventWorkSize> prevLiveEventWork_{};
+    bool hasPrevLiveEventWork_ = false;
     std::array<uint8_t, RomConstants::kEventWorkSize> incomingWorldSnapshot_{};
     uint32_t receivedSnapshotBytes_ = 0;
     uint8_t localBadgeMask_ = 0;
@@ -164,6 +245,24 @@ private:
     OverworldStatePayload localOverworld_{};
     OverworldStatePayload partnerOverworld_{};
     WildSpawnSyncPayload activeWildSync_{};
+
+    // Live Party & Trade state
+    std::vector<CoopPartyMonSummary> localLiveParty_;
+    std::vector<CoopPartyMonSummary> partnerLiveParty_;
+    CoopInteractKind pendingInteractKind_ = CoopInteractKind::None;
+    CoopInteractKind outgoingInteractKind_ = CoopInteractKind::None;
+
+    bool tradeSessionActive_ = false;
+    int32_t localTradeSlot_ = -1;
+    int32_t partnerTradeSlot_ = -1;
+    bool localTradeConfirmed_ = false;
+    bool partnerTradeConfirmed_ = false;
+    CoopPartyMonSummary partnerTradeOffer_{};
+    uint32_t activeTradeId_ = 0;
+    bool localTradeCommitSent_ = false;
+    bool partnerTradeCommitReceived_ = false;
+    std::array<uint8_t, 220> pendingIncomingTradeMon_{};
+    std::string tradeCompletedNotice_;
 
     // 3+3 = 6 Battle Roster Snapshots (always max 3 per player)
     uint8_t localBattleRosterCount_ = 0;

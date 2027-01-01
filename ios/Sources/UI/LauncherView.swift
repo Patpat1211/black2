@@ -617,7 +617,7 @@ struct LauncherView: View {
                         }
 
                         LegendGlassCard(skin: layoutStore.skin) {
-                            Toggle("Vá ArenaHi RAM Co-op nâng cao (tắt mặc định để boot sạch)", isOn: $appState.applyInMemoryCoopHook)
+                            Toggle("Tự động vá nhân ARM9 Co-op Thế Giới Chung (bật mặc định)", isOn: $appState.applyInMemoryCoopHook)
                                 .font(.caption)
                                 .tint(layoutStore.skin.accent)
                         }

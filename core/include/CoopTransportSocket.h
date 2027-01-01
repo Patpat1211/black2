@@ -48,6 +48,11 @@ public:
     bool Broadcast(uint16_t port, const uint8_t* data, size_t len);
     int RecvFrom(uint8_t* buffer, size_t maxLen, PeerEndpoint& outSender);
 
+    // Returns active non-loopback IPv4 addresses across Wi-Fi & Personal Hotspot interfaces (en*, bridge*, ap*, wlan*)
+    static std::vector<std::string> GetLocalIPv4Addresses();
+    // Returns all directed subnet broadcast addresses (e.g. 192.168.1.255, 172.20.10.15) plus 255.255.255.255
+    static std::vector<std::string> GetBroadcastAddresses();
+
 private:
 #ifdef _WIN32
     using NativeSocket = uintptr_t;

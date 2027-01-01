@@ -67,8 +67,8 @@ public:
     RomVerificationInfo InspectRomFile(const std::string& romPath) const;
 
     // Loads ROM into melonDS core using a single power-of-2 allocation (512 MB instead of 1.48 GB peak).
-    // applyInMemoryCoopHook defaults to false so the ROM boots 100% unmodified.
-    bool LoadRom(const std::string& romPath, const std::string& savePath, bool applyInMemoryCoopHook = false);
+    // applyInMemoryCoopHook defaults to true so both original and patched Legend Black 2 ROMs run live ARM9 Co-op!
+    bool LoadRom(const std::string& romPath, const std::string& savePath, bool applyInMemoryCoopHook = true);
     void UnloadRom();
     bool IsRunning() const { return romLoaded_.load(std::memory_order_acquire); }
 

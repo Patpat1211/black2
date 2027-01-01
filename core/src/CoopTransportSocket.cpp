@@ -1,6 +1,8 @@
 #include "CoopTransportSocket.h"
 
+#include <algorithm>
 #include <cstring>
+#include <unordered_set>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -11,6 +13,8 @@
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -29,6 +33,16 @@ void EnsureWinsockInit() {
     }
 }
 #endif
+
+bool IsPreferredLanInterface(const char* name) {
+    if (!name) return false;
+    return std::strncmp(name, "en", 2) == 0 ||
+           std::strncmp(name, "bridge", 6) == 0 ||
+           std::strncmp(name, "ap", 2) == 0 ||
+           std::strncmp(name, "wlan", 4) == 0 ||
+           std::strncmp(name, "eth", 3) == 0 ||
+           std::strncmp(name, "swlan", 5) == 0;
+}
 } // namespace
 
 CoopTransportSocket::CoopTransportSocket() = default;
@@ -54,6 +68,9 @@ bool CoopTransportSocket::Open(uint16_t bindPort, bool enableBroadcast) {
 
     int reuse = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+#ifdef SO_REUSEPORT
+    setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+#endif
     if (enableBroadcast) {
         int bcast = 1;
         setsockopt(fd, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&bcast), sizeof(bcast));
@@ -145,9 +162,132 @@ bool CoopTransportSocket::SendTo(const PeerEndpoint& dest, const uint8_t* data, 
 #endif
 }
 
+std::vector<std::string> CoopTransportSocket::GetLocalIPv4Addresses() {
+    std::vector<std::string> result;
+    std::unordered_set<std::string> seen;
+#ifdef _WIN32
+    EnsureWinsockInit();
+    SOCKET tmp = socket(AF_INET, SOCK_DGRAM, 0);
+    if (tmp != INVALID_SOCKET) {
+        INTERFACE_INFO ifList[32];
+        DWORD bytesReturned = 0;
+        if (WSAIoctl(tmp, SIO_GET_INTERFACE_LIST, nullptr, 0, ifList, sizeof(ifList), &bytesReturned, nullptr, nullptr) == 0) {
+            const size_t count = bytesReturned / sizeof(INTERFACE_INFO);
+            for (size_t i = 0; i < count; ++i) {
+                if ((ifList[i].iiFlags & IFF_UP) == 0 || (ifList[i].iiFlags & IFF_LOOPBACK) != 0) continue;
+                const auto* sin = reinterpret_cast<const sockaddr_in*>(&ifList[i].iiAddress);
+                if (sin->sin_family != AF_INET) continue;
+                char buf[INET_ADDRSTRLEN] = {};
+                if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) {
+                    std::string ip(buf);
+                    if (seen.insert(ip).second) result.push_back(ip);
+                }
+            }
+        }
+        closesocket(tmp);
+    }
+#else
+    struct ifaddrs* interfaces = nullptr;
+    if (getifaddrs(&interfaces) == 0 && interfaces != nullptr) {
+        for (struct ifaddrs* ifa = interfaces; ifa != nullptr; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+            if ((ifa->ifa_flags & IFF_UP) == 0 || (ifa->ifa_flags & IFF_LOOPBACK) != 0) continue;
+            if (!IsPreferredLanInterface(ifa->ifa_name)) continue;
+            const auto* sin = reinterpret_cast<const sockaddr_in*>(ifa->ifa_addr);
+            char buf[INET_ADDRSTRLEN] = {};
+            if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) {
+                std::string ip(buf);
+                if (seen.insert(ip).second) result.push_back(ip);
+            }
+        }
+        freeifaddrs(interfaces);
+    }
+#endif
+    return result;
+}
+
+std::vector<std::string> CoopTransportSocket::GetBroadcastAddresses() {
+    std::vector<std::string> targets;
+    std::unordered_set<std::string> seen;
+    auto addTarget = [&](const std::string& ip) {
+        if (!ip.empty() && seen.insert(ip).second) {
+            targets.push_back(ip);
+        }
+    };
+
+#ifdef _WIN32
+    EnsureWinsockInit();
+    SOCKET tmp = socket(AF_INET, SOCK_DGRAM, 0);
+    if (tmp != INVALID_SOCKET) {
+        INTERFACE_INFO ifList[32];
+        DWORD bytesReturned = 0;
+        if (WSAIoctl(tmp, SIO_GET_INTERFACE_LIST, nullptr, 0, ifList, sizeof(ifList), &bytesReturned, nullptr, nullptr) == 0) {
+            const size_t count = bytesReturned / sizeof(INTERFACE_INFO);
+            for (size_t i = 0; i < count; ++i) {
+                if ((ifList[i].iiFlags & IFF_UP) == 0 || (ifList[i].iiFlags & IFF_LOOPBACK) != 0) continue;
+                const auto* addrSin = reinterpret_cast<const sockaddr_in*>(&ifList[i].iiAddress);
+                const auto* maskSin = reinterpret_cast<const sockaddr_in*>(&ifList[i].iiNetmask);
+                if (addrSin->sin_family != AF_INET) continue;
+                in_addr bcast{};
+                bcast.s_addr = (addrSin->sin_addr.s_addr & maskSin->sin_addr.s_addr) | (~maskSin->sin_addr.s_addr);
+                char buf[INET_ADDRSTRLEN] = {};
+                if (inet_ntop(AF_INET, &bcast, buf, sizeof(buf))) {
+                    addTarget(buf);
+                }
+            }
+        }
+        closesocket(tmp);
+    }
+#else
+    struct ifaddrs* interfaces = nullptr;
+    if (getifaddrs(&interfaces) == 0 && interfaces != nullptr) {
+        for (struct ifaddrs* ifa = interfaces; ifa != nullptr; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+            if ((ifa->ifa_flags & IFF_UP) == 0 || (ifa->ifa_flags & IFF_LOOPBACK) != 0) continue;
+
+            // 1. OS-reported broadcast address (e.g. 172.20.10.15 on iPhone Personal Hotspot bridge100!)
+            if ((ifa->ifa_flags & IFF_BROADCAST) != 0 && ifa->ifa_dstaddr && ifa->ifa_dstaddr->sa_family == AF_INET) {
+                const auto* dstSin = reinterpret_cast<const sockaddr_in*>(ifa->ifa_dstaddr);
+                if (dstSin->sin_addr.s_addr != 0) {
+                    char buf[INET_ADDRSTRLEN] = {};
+                    if (inet_ntop(AF_INET, &dstSin->sin_addr, buf, sizeof(buf))) {
+                        addTarget(buf);
+                    }
+                }
+            }
+
+            // 2. Computed directed subnet broadcast: (ip & netmask) | ~netmask
+            if (ifa->ifa_netmask && ifa->ifa_netmask->sa_family == AF_INET) {
+                const auto* addrSin = reinterpret_cast<const sockaddr_in*>(ifa->ifa_addr);
+                const auto* maskSin = reinterpret_cast<const sockaddr_in*>(ifa->ifa_netmask);
+                if (maskSin->sin_addr.s_addr != 0) {
+                    in_addr bcast{};
+                    bcast.s_addr = (addrSin->sin_addr.s_addr & maskSin->sin_addr.s_addr) | (~maskSin->sin_addr.s_addr);
+                    char buf[INET_ADDRSTRLEN] = {};
+                    if (inet_ntop(AF_INET, &bcast, buf, sizeof(buf))) {
+                        addTarget(buf);
+                    }
+                }
+            }
+        }
+        freeifaddrs(interfaces);
+    }
+#endif
+
+    // Always include limited broadcast & loopback fallback
+    addTarget("255.255.255.255");
+    addTarget("127.0.0.1");
+    return targets;
+}
+
 bool CoopTransportSocket::Broadcast(uint16_t port, const uint8_t* data, size_t len) {
-    PeerEndpoint bcast{"255.255.255.255", port};
-    return SendTo(bcast, data, len);
+    bool anySent = false;
+    for (const auto& ip : GetBroadcastAddresses()) {
+        if (SendTo(PeerEndpoint{ip, port}, data, len)) {
+            anySent = true;
+        }
+    }
+    return anySent;
 }
 
 int CoopTransportSocket::RecvFrom(uint8_t* buffer, size_t maxLen, PeerEndpoint& outSender) {

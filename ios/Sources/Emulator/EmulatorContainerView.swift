@@ -8,8 +8,11 @@ struct EmulatorContainerView: View {
     @State private var showConsoleMenu = false
     @State private var showCoopLobby = false
     @State private var showLayoutEditor = false
+    @State private var showPartnerActionDialog = false
+    @State private var showLiveTradeSheet = false
     @State private var isLiveDraggingLayout = false
     @State private var fastForwardActive = false
+    @State private var lastNotifiedInteractKind: UInt8 = 0
     @State private var toastMessage: String?
 
     var body: some View {
@@ -28,7 +31,7 @@ struct EmulatorContainerView: View {
             ZStack(alignment: .top) {
                 Color.black.ignoresSafeArea()
 
-                // Layer 1: Edge-to-Edge Dual DS Screens (100% Full Width in Portrait / Even 50-50 in Landscape)
+                // Layer 1: Edge-to-Edge Dual DS Screens (Partner Nate/Rosa is rendered natively by DS 3D hardware!)
                 DualScreenRendererRepresentable(
                     bridge: appState.bridge,
                     topScreenFrame: consoleGeo.topScreenFrame,
@@ -36,7 +39,7 @@ struct EmulatorContainerView: View {
                     pixelFilterNearest: activeCfg.pixelFilterNearest,
                     accentColor: layoutStore.skin.accentUIColor,
                     onFrameTick: {
-                        appState.refreshCoopHud()
+                        handleFrameTick()
                     }
                 )
                 .ignoresSafeArea()
@@ -67,14 +70,62 @@ struct EmulatorContainerView: View {
                 )
                 .ignoresSafeArea()
 
-                // Layer 3: Only shown when actively dragging layout, receiving a Co-op battle invite, or showing brief toast
+                // Layer 3: Compact Joined-World status pill, incoming requests, & in-game A-button partner dialog
                 VStack(spacing: 8) {
                     if isLiveDraggingLayout {
                         liveDragBanner(isLandscape: isLandscape)
+                    } else if appState.hudStatus.connected {
+                        compactPartnerPill
                     }
 
-                    if appState.hudStatus.pendingBattleInvite && !isLiveDraggingLayout {
+                    if appState.hudStatus.pendingInteractKind != 0 && !isLiveDraggingLayout {
+                        IncomingCoopRequestBanner(
+                            partnerName: appState.hudStatus.partnerName.isEmpty ? "Đồng đội" : appState.hudStatus.partnerName,
+                            requestKind: appState.hudStatus.pendingInteractKind,
+                            onAccept: {
+                                appState.bridge.respondToPendingInteract(true)
+                                appState.refreshCoopHud()
+                                if appState.hudStatus.tradeSessionActive {
+                                    showLiveTradeSheet = true
+                                } else {
+                                    showToast("Đã chấp nhận yêu cầu Battle với \(appState.hudStatus.partnerName)!")
+                                }
+                            },
+                            onDecline: {
+                                appState.bridge.respondToPendingInteract(false)
+                                appState.refreshCoopHud()
+                            }
+                        )
+                    } else if appState.hudStatus.pendingBattleInvite && !isLiveDraggingLayout {
                         battleInviteBanner
+                    }
+
+                    if showPartnerActionDialog && appState.hudStatus.connected && !isLiveDraggingLayout {
+                        PartnerActionDialogView(
+                            partnerName: appState.hudStatus.partnerName.isEmpty ? "Đồng đội" : appState.hudStatus.partnerName,
+                            partnerGender: appState.hudStatus.partnerTrainerGender,
+                            sameMap: appState.hudStatus.sameMapAsPartner,
+                            accent: layoutStore.skin.accent,
+                            onAskTrade: {
+                                showPartnerActionDialog = false
+                                appState.bridge.sendInteractRequest(kind: 1) // Trade
+                                showToast("Đã gửi yêu cầu Giao Dịch Pokémon tới \(appState.hudStatus.partnerName)...")
+                            },
+                            onAskPvpBattle: {
+                                showPartnerActionDialog = false
+                                appState.bridge.sendInteractRequest(kind: 2) // PvP Battle
+                                showToast("Đã gửi lời thách đấu PvP tới \(appState.hudStatus.partnerName)...")
+                            },
+                            onAskCoopMultiBattle: {
+                                showPartnerActionDialog = false
+                                appState.bridge.sendBattleInvite(kind: 2, trainerOrSpeciesId: 1)
+                                showToast("Đã gửi lời mời Co-op 3+3 tới \(appState.hudStatus.partnerName)...")
+                            },
+                            onDismiss: {
+                                showPartnerActionDialog = false
+                            }
+                        )
+                        .padding(.top, 4)
                     }
 
                     Spacer()
@@ -104,6 +155,16 @@ struct EmulatorContainerView: View {
                     .environmentObject(appState)
                     .environmentObject(layoutStore)
             }
+            .sheet(isPresented: $showLiveTradeSheet, onDismiss: {
+                if appState.hudStatus.tradeSessionActive {
+                    appState.bridge.cancelActiveTrade()
+                    appState.refreshCoopHud()
+                }
+            }) {
+                CoopLiveTradeSheetView()
+                    .environmentObject(appState)
+                    .environmentObject(layoutStore)
+            }
             .sheet(isPresented: $showLayoutEditor) {
                 LayoutEditorSheetView(
                     layoutStore: layoutStore,
@@ -119,7 +180,73 @@ struct EmulatorContainerView: View {
         .statusBarHidden(true)
     }
 
-    // MARK: - Clean Delta-Style Console Quick Menu Sheet (triggered by hardware MENU button on faceplate)
+    private func handleFrameTick() {
+        appState.refreshCoopHud()
+        let hud = appState.hudStatus
+
+        // Trigger partner interaction menu when player walks up to Partner MMdl in DS Overworld and presses A!
+        if appState.bridge.consumeInGamePartnerInteractTrigger() {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            showPartnerActionDialog = true
+        }
+
+        // Haptic notification when a new Trade or Battle request arrives from partner
+        if hud.pendingInteractKind != 0 && hud.pendingInteractKind != lastNotifiedInteractKind {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        }
+        lastNotifiedInteractKind = hud.pendingInteractKind
+
+        // Automatically open/close live 220-byte Gen 5 Party Trade sheet when both sides enter/finish Trade
+        if hud.tradeSessionActive && !showLiveTradeSheet {
+            showPartnerActionDialog = false
+            showLiveTradeSheet = true
+        } else if !hud.tradeSessionActive && showLiveTradeSheet {
+            showLiveTradeSheet = false
+        }
+
+        // Show completion notice & flush battery save after live RAM Pokémon Trade!
+        if !hud.tradeCompletedNotice.isEmpty {
+            let notice = hud.tradeCompletedNotice
+            appState.bridge.clearTradeCompletedNotice()
+            _ = appState.bridge.flushBatterySave()
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            showToast(notice)
+        }
+    }
+
+    private var compactPartnerPill: some View {
+        Button {
+            showPartnerActionDialog.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(appState.hudStatus.sameMapAsPartner ? Color.green : Color.yellow)
+                    .frame(width: 7, height: 7)
+                Text(partnerPillText)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(layoutStore.skin.accent)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .background(Color.black.opacity(0.68), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.9))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var partnerPillText: String {
+        let name = appState.hudStatus.partnerName.isEmpty ? "Đồng đội" : appState.hudStatus.partnerName
+        if appState.hudStatus.sameMapAsPartner {
+            return "\(name) · Cùng Map · Lại gần bấm A / Chạm"
+        }
+        return "\(name) · Map #\(appState.hudStatus.partnerMapId) · \(max(1, appState.hudStatus.rttMs))ms"
+    }
+
+    // MARK: - Clean Delta-Style Console Quick Menu Sheet
 
     private func consoleQuickMenuSheet(isLandscape: Bool) -> some View {
         NavigationStack {
@@ -128,7 +255,6 @@ struct EmulatorContainerView: View {
 
                 ScrollView {
                     VStack(spacing: 14) {
-                        // Compact Live Status Strip
                         HStack(spacing: 10) {
                             Circle()
                                 .fill(appState.hudStatus.connected ? Color.green : (appState.hudStatus.isHost ? Color.orange : Color.gray))
@@ -147,7 +273,6 @@ struct EmulatorContainerView: View {
                         .padding(12)
                         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-                        // 2x3 Visual Console Action Grid
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                             menuTile(icon: "paintbrush.fill", title: "Style Nút & UI", subtitle: "\(layoutStore.buttonStyle.shortName) · \(layoutStore.skin.shortName)", tint: layoutStore.skin.accent) {
                                 showConsoleMenu = false
@@ -159,7 +284,7 @@ struct EmulatorContainerView: View {
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { isLiveDraggingLayout = true }
                             }
 
-                            menuTile(icon: "person.2.wave.2.fill", title: "Phòng Co-op", subtitle: "iOS ↔ Android · Gym 3+3", tint: .mint) {
+                            menuTile(icon: "person.2.wave.2.fill", title: "Phòng Co-op", subtitle: appState.hudStatus.connected ? "Đang kết nối" : "Host / Join", tint: .mint) {
                                 showConsoleMenu = false
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { showCoopLobby = true }
                             }
@@ -180,17 +305,32 @@ struct EmulatorContainerView: View {
                         }
 
                         if appState.hudStatus.connected {
-                            Button {
-                                showConsoleMenu = false
-                                appState.bridge.sendBattleInvite(kind: 2, trainerOrSpeciesId: 1)
-                                showToast("Đã gửi lời mời Co-op Battle 3+3 tới \(appState.hudStatus.partnerName)!")
-                            } label: {
-                                Label("Mời \(appState.hudStatus.partnerName) đánh Co-op 3+3", systemImage: "flame.fill")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(Color.indigo, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            HStack(spacing: 10) {
+                                Button {
+                                    showConsoleMenu = false
+                                    appState.bridge.sendInteractRequest(kind: 1)
+                                    showToast("Đã gửi yêu cầu Giao Dịch Pokémon tới \(appState.hudStatus.partnerName)!")
+                                } label: {
+                                    Label("Hỏi Trade", systemImage: "arrow.left.arrow.right.circle.fill")
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(.black)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 12)
+                                        .background(Color.mint, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                }
+
+                                Button {
+                                    showConsoleMenu = false
+                                    appState.bridge.sendInteractRequest(kind: 2)
+                                    showToast("Đã gửi lời thách đấu PvP tới \(appState.hudStatus.partnerName)!")
+                                } label: {
+                                    Label("Thách Đấu", systemImage: "bolt.shield.fill")
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 12)
+                                        .background(Color.orange, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                }
                             }
                         }
 
@@ -310,7 +450,7 @@ struct EmulatorContainerView: View {
             return "Đang chờ Host kết thúc trận..."
         } else if appState.hudStatus.connected {
             let ch = appState.hudStatus.partnerTrainerGender == 1 ? "Rosa" : "Nate"
-            return "Co-op: \(appState.hudStatus.partnerName) (\(ch)) · \(appState.hudStatus.rttMs)ms"
+            return "Co-op: \(appState.hudStatus.partnerName) (\(ch)) · \(max(1, appState.hudStatus.rttMs))ms"
         } else if appState.hudStatus.isHost {
             return "Đang mở Host \(appState.hudStatus.roomCode)"
         } else {
@@ -367,7 +507,7 @@ struct EmulatorContainerView: View {
 
     private func showToast(_ text: String) {
         toastMessage = text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) {
             if toastMessage == text {
                 toastMessage = nil
             }
