@@ -57,8 +57,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create latest-ipa dist/PokemonLegendBlack2-iOS.ipa \
-            --clobber \
-            --title "Pokemon Legend Black 2 iOS (.ipa)" \
-            --notes "Unsigned arm64 iOS IPA (melonDS 1.0 No-JIT + LBC1 Real-Time Co-op iOS <-> Android). Install via Sideloadly / AltStore / SideStore / TrollStore." \
-          || gh release upload latest-ipa dist/PokemonLegendBlack2-iOS.ipa --clobber
+          if gh release view latest-ipa >/dev/null 2>&1; then
+            gh release upload latest-ipa dist/PokemonLegendBlack2-iOS.ipa --clobber
+          else
+            gh release create latest-ipa dist/PokemonLegendBlack2-iOS.ipa \
+              --title "Pokemon Legend Black 2 iOS (.ipa)" \
+              --notes "Unsigned arm64 iOS IPA (melonDS 1.0 No-JIT + LBC1 Real-Time Co-op iOS <-> Android). Install via Sideloadly / AltStore / SideStore / TrollStore."
+          fi
