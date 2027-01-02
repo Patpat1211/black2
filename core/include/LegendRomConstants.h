@@ -153,7 +153,15 @@ struct Dsr1ChannelRam {
     uint8_t payload[RomConstants::kDsr1Capacity];
 };
 
-// Shared RAM mailbox at 0x023A7800 (2976 bytes max) accessed directly by both ARM9 Co-op Engine and melonDS host
+struct CoopBattleActionSlot {
+    uint16_t seq;
+    uint16_t cmd;
+    uint16_t size;
+    uint16_t pad;
+    uint8_t  data[32];
+};
+
+// Shared RAM mailbox at 0x02003800 (2048 bytes max) accessed directly by both ARM9 Co-op Engine and melonDS host
 struct CoopRamMailbox {
     uint32_t magic;                // +0x00: 0x4C424331 ("LBC1")
     uint32_t protocolVersion;      // +0x04: 3 (live MMdl partner actor + fx32 smooth walk + A-interact + live Trade/Battle)
@@ -274,14 +282,26 @@ struct CoopRamMailbox {
     uint8_t  rxActionBuf[32];      // +0x14C..+0x16B
     uint16_t battleEndedSeq;       // +0x16C (incremented by ARM9 on EventBattle_Main exit)
     uint8_t  launchNoExp;          // +0x16E (1 for PvP, 0 for Co-op)
-    uint8_t  autoInviteBattles;    // +0x16F (1 to auto-intercept Wild/NPC/Gym/Story battles for Co-op)
+    uint8_t  autoInviteBattles;    // +0x16F (1 to auto-intercept Wild/NPC/Gym/Story/E4 battles for Co-op)
+
+    // Lossless 8-slot TX & RX Ring Buffers (+0x170..+0x3FF) — zero dropped commands even on multi-faint/same-frame!
+    uint32_t txRingWriteIdx;       // +0x170 (ARM9 increments after writing txRing[idx & 7])
+    uint32_t txRingReadIdx;        // +0x174 (C++ increments after sending via UDP)
+    uint32_t rxRingWriteIdx;       // +0x178 (C++ increments after writing rxRing[idx & 7])
+    uint32_t rxRingReadIdx;        // +0x17C (ARM9 increments after consuming rxRing[idx & 7])
+    CoopBattleActionSlot txRing[8];// +0x180..+0x2BF (320 bytes)
+    CoopBattleActionSlot rxRing[8];// +0x2C0..+0x3FF (320 bytes)
 };
 #pragma pack(pop)
 
 static_assert(sizeof(Dsr1ChannelRam) == RomConstants::kDsr1Stride, "DSR1 channel stride must match 1556 bytes");
+static_assert(sizeof(CoopBattleActionSlot) == 40, "CoopBattleActionSlot must be 40 bytes");
 static_assert(sizeof(CoopRamMailbox) <= RomConstants::kCoopMailboxSize, "CoopRamMailbox must fit inside 0x800 arena");
 static_assert(offsetof(CoopRamMailbox, battleLockstepActive) == 0xC0, "battleLockstepActive must be at +0xC0");
 static_assert(offsetof(CoopRamMailbox, txActionSeq) == 0x120, "txActionSeq must be at +0x120");
 static_assert(offsetof(CoopRamMailbox, autoInviteBattles) == 0x16F, "autoInviteBattles must be at +0x16F");
+static_assert(offsetof(CoopRamMailbox, txRingWriteIdx) == 0x170, "txRingWriteIdx must be at +0x170");
+static_assert(offsetof(CoopRamMailbox, txRing) == 0x180, "txRing must be at +0x180");
+static_assert(offsetof(CoopRamMailbox, rxRing) == 0x2C0, "rxRing must be at +0x2C0");
 
 } // namespace legend

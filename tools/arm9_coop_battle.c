@@ -29,6 +29,14 @@
 #define OV167_ADAPTER_RETURN_DATA  0x021D4C38u
 
 typedef struct {
+    uint16_t seq;
+    uint16_t cmd;
+    uint16_t size;
+    uint16_t pad;
+    uint8_t  data[32];
+} CoopBattleActionSlot;
+
+typedef struct {
     uint32_t magic;                // +0x00
     uint32_t protocolVersion;      // +0x04
     uint32_t hostHeartbeatFrame;   // +0x08
@@ -74,6 +82,14 @@ typedef struct {
     uint16_t battleEndedSeq;       // +0x16C
     uint8_t  launchNoExp;          // +0x16E
     uint8_t  autoInviteBattles;    // +0x16F
+
+    // Lossless 8-slot TX & RX Ring Buffers (+0x170..+0x3FF)
+    uint32_t txRingWriteIdx;       // +0x170
+    uint32_t txRingReadIdx;        // +0x174
+    uint32_t rxRingWriteIdx;       // +0x178
+    uint32_t rxRingReadIdx;        // +0x17C
+    CoopBattleActionSlot txRing[8];// +0x180..+0x2BF
+    CoopBattleActionSlot rxRing[8];// +0x2C0..+0x3FF
 } CoopBattleMailbox;
 
 typedef int      (*EventBattleMainFn)(uint32_t ev, uint32_t* seq, uint32_t wk);
@@ -140,6 +156,10 @@ int coop_event_battle_main_wrap(uint32_t ev, uint32_t* seq, uint32_t wk) {
             box->txActionSeq = 0;
             box->rxActionSeq = 0;
             box->expectedRxActionSeq = 1;
+            box->txRingWriteIdx = 0;
+            box->txRingReadIdx = 0;
+            box->rxRingWriteIdx = 0;
+            box->rxRingReadIdx = 0;
             box->battleLockstepActive = 1;
             box->battleLockstepMode = 1; // Co-op Initiator
             box->battleHookState = 6u;   // In battle
@@ -215,6 +235,10 @@ void coop_remote_battle_launch(void) {
         box->txActionSeq = 0;
         box->rxActionSeq = 0;
         box->expectedRxActionSeq = 1;
+        box->txRingWriteIdx = 0;
+        box->txRingReadIdx = 0;
+        box->rxRingWriteIdx = 0;
+        box->rxRingReadIdx = 0;
         box->battleLockstepMode = 2u;   // Remote launched (do not re-intercept at EventBattle_Main!)
         box->battleLockstepActive = 1u;
 
@@ -248,29 +272,50 @@ int coop_adapter_return_hook(uint32_t adapter, const uint8_t* dataPtr, uint32_t 
         return ((AdapterReturnFn)(OV167_ADAPTER_RETURN_DATA | 1u))(adapter, dataPtr, dataSize);
     }
 
-    uint8_t cid = *(volatile uint8_t*)(adapter + 0x0Du);
+    // Verified from OV[167] 0x021D7070 BTL_CLIENT 15-command table:
+    // ONLY 4 commands have BOTH Human (type0) and AI (type1) handlers:
+    //   0x02 = Shooter/Launcher point select
+    //   0x03 = Turn Action Select (Fight / Switch / Bag / Poké Ball / Run)
+    //   0x05 = Forced Switch after Faint!
+    //   0x06 = Forced Switch mid-turn (U-turn / Volt Switch / Baton Pass / Eject Button / Parting Shot!)
+    // All other commands (0x01, 0x04, 0x07, 0x08, 0x0A..0x10) have AI == NULL and are local-only ACKs!
     uint16_t cmd = *(volatile uint16_t*)(adapter + 0x10u);
+    if (cmd != 2u && cmd != 3u && cmd != 5u && cmd != 6u) {
+        return ((AdapterReturnFn)(OV167_ADAPTER_RETURN_DATA | 1u))(adapter, dataPtr, dataSize);
+    }
+
+    uint8_t cid = *(volatile uint8_t*)(adapter + 0x0Du);
 
     if (cid == box->localBattleClientId) {
         uint32_t n = dataSize <= 32u ? dataSize : 32u;
+        uint32_t wIdx = box->txRingWriteIdx;
+        volatile CoopBattleActionSlot* slot = &box->txRing[wIdx & 7u];
+        uint16_t nextSeq = (uint16_t)(box->txActionSeq + 1u);
+        slot->seq = nextSeq;
+        slot->cmd = cmd;
+        slot->size = (uint16_t)n;
+        slot->pad = 0;
         for (uint32_t i = 0; i < n; ++i) {
-            box->txActionBuf[i] = dataPtr[i];
+            slot->data[i] = dataPtr[i];
         }
-        box->txActionCmd = cmd;
-        box->txActionSize = (uint16_t)n;
-        box->txActionSeq++;
+        box->txActionSeq = nextSeq;
+        box->txRingWriteIdx = wIdx + 1u;
         return ((AdapterReturnFn)(OV167_ADAPTER_RETURN_DATA | 1u))(adapter, dataPtr, dataSize);
     }
 
     if (cid == box->partnerBattleClientId) {
-        if (box->rxActionSeq >= box->expectedRxActionSeq) {
-            uint32_t n = box->rxActionSize;
+        uint32_t rIdx = box->rxRingReadIdx;
+        if (rIdx != box->rxRingWriteIdx) {
+            volatile CoopBattleActionSlot* slot = &box->rxRing[rIdx & 7u];
+            uint32_t n = slot->size;
             if (n > 32u) n = 32u;
             volatile uint8_t* dst = (volatile uint8_t*)COOP_RX_ACTION_COPY_ADDR;
             for (uint32_t i = 0; i < n; ++i) {
-                dst[i] = box->rxActionBuf[i];
+                dst[i] = slot->data[i];
             }
-            box->expectedRxActionSeq++;
+            box->rxActionSeq = slot->seq;
+            box->expectedRxActionSeq = (uint16_t)(slot->seq + 1u);
+            box->rxRingReadIdx = rIdx + 1u;
             return ((AdapterReturnFn)(OV167_ADAPTER_RETURN_DATA | 1u))(adapter, (const void*)COOP_RX_ACTION_COPY_ADDR, n);
         }
         if (box->battleAiFailoverActive) {

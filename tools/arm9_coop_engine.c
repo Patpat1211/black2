@@ -23,7 +23,9 @@
 #define OV12_SET_POS_ADDR         0x02167BCCu
 
 #define PLAYER_OBJ_ID             0x00FFu
-#define PARTNER_OBJ_ID            0x00FEu
+// NEVER use 0x00FE: Legend Black 2 uses 0x00FE for the Following Pokemon & Intro Mythical cutscene actor!
+// 0x00EE (238) is completely unused (maps use 0..63, engine specials use 0xF8..0xFF) and fits Thumb imm8!
+#define PARTNER_OBJ_ID            0x00EEu
 #define NATE_OBJ_CODE             0x00E7u
 #define ROSA_OBJ_CODE             0x00F0u
 

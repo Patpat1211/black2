@@ -189,6 +189,7 @@ private:
         uint16_t outItems[4],
         uint16_t outNameUtf16[16]
     ) const;
+    void ReadLocalMyStatusGenderAndNameLocked(uint8_t& outGender, std::string& outName) const;
     void ServiceDsr1LegacyMailbox(uint32_t frameCounter);
     void RefreshLocalLivePartyLocked();
     void TryCommitTradeLocked();
@@ -337,6 +338,7 @@ private:
     uint8_t nativeBattleLocalClientId_ = 0;
     uint8_t nativeBattlePartnerClientId_ = 2;
     uint16_t lastForwardedTxActionSeq_ = 0;
+    uint16_t nextRxRingPushSeq_ = 1;
     uint16_t lastSeenBattleEndedSeq_ = 0;
     uint8_t desiredBattleHookState_ = 0;
     uint8_t desiredRemoteLaunchReq_ = 0;
@@ -348,6 +350,7 @@ private:
     std::array<std::array<uint8_t, 220>, 6> origLivePartyRaw_{};
     bool hasOrigLivePartySnapshot_ = false;
     uint32_t guestBattlePartyMonCount_ = 0;
+    std::array<uint8_t, 3> guestBattleSourceSlots_{0, 1, 2};
     std::array<std::array<uint8_t, 220>, 3> guestBattlePartyMirror_{};
     bool hasGuestBattlePartyMirror_ = false;
 };
