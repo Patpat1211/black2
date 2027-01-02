@@ -13,6 +13,7 @@ struct EmulatorContainerView: View {
     @State private var isLiveDraggingLayout = false
     @State private var fastForwardActive = false
     @State private var lastNotifiedInteractKind: UInt8 = 0
+    @State private var lastNotifiedAiFailover = false
     @State private var toastMessage: String?
 
     var body: some View {
@@ -74,7 +75,7 @@ struct EmulatorContainerView: View {
                 VStack(spacing: 8) {
                     if isLiveDraggingLayout {
                         liveDragBanner(isLandscape: isLandscape)
-                    } else if appState.hudStatus.connected {
+                    } else if appState.hudStatus.connected || appState.hudStatus.aiFailoverActive {
                         compactPartnerPill
                     }
 
@@ -107,6 +108,7 @@ struct EmulatorContainerView: View {
                             partnerName: appState.hudStatus.partnerName.isEmpty ? "Đồng đội" : appState.hudStatus.partnerName,
                             partnerGender: appState.hudStatus.partnerTrainerGender,
                             sameMap: appState.hudStatus.sameMapAsPartner,
+                            autoInviteEnabled: appState.hudStatus.autoInviteBattles,
                             accent: layoutStore.skin.accent,
                             onAskTrade: {
                                 showPartnerActionDialog = false
@@ -118,10 +120,11 @@ struct EmulatorContainerView: View {
                                 appState.bridge.sendInteractRequest(kind: 2) // PvP Battle
                                 showToast("Đã gửi lời thách đấu PvP tới \(appState.hudStatus.partnerName)...")
                             },
-                            onAskCoopMultiBattle: {
-                                showPartnerActionDialog = false
-                                appState.bridge.sendBattleInvite(kind: 2, trainerOrSpeciesId: 1)
-                                showToast("Đã gửi lời mời Co-op 3+3 tới \(appState.hudStatus.partnerName)...")
+                            onToggleAutoCoopBattle: {
+                                let nextState = !appState.hudStatus.autoInviteBattles
+                                appState.bridge.setAutoInviteBattles(nextState)
+                                appState.refreshCoopHud()
+                                showToast(nextState ? "Đã BẬT tự mời Co-op 2v2 khi gặp Quái / NPC / Gym!" : "Đã TẮT tự mời Co-op (sẽ đánh Solo khi gặp trận).")
                             },
                             onDismiss: {
                                 showPartnerActionDialog = false
@@ -198,6 +201,13 @@ struct EmulatorContainerView: View {
         }
         lastNotifiedInteractKind = hud.pendingInteractKind
 
+        // Notify immediately if partner disconnected / left mid-battle and AI took over cleanly
+        if hud.aiFailoverActive && !lastNotifiedAiFailover {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            showToast("Đồng đội rời trận — AI tạm điều khiển thay để bạn đánh xong trận!")
+        }
+        lastNotifiedAiFailover = hud.aiFailoverActive
+
         // Automatically open/close live 220-byte Gen 5 Party Trade sheet when both sides enter/finish Trade
         if hud.tradeSessionActive && !showLiveTradeSheet {
             showPartnerActionDialog = false
@@ -243,6 +253,9 @@ struct EmulatorContainerView: View {
     private var partnerPillText: String {
         let h = appState.hudStatus
         let name = h.partnerName.isEmpty ? "Đồng đội" : h.partnerName
+        if h.aiFailoverActive {
+            return "AI đang điều khiển thay \(name) (Đánh tiếp không bị đơ)"
+        }
         if h.nativeBattleLockstepActive {
             let mode = h.nativeBattleIsPvp ? "PvP 1v1" : "Co-op 2v2"
             return "\(name) · \(mode) Đồng Bộ · \(max(1, h.rttMs))ms"

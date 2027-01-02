@@ -57,6 +57,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL localInOverworld;
 @property (nonatomic, assign) BOOL sameMapAsPartner;
 @property (nonatomic, assign) BOOL partnerMmdlVisible;
+@property (nonatomic, assign) BOOL partnerFollowerVisible;
+@property (nonatomic, assign) BOOL autoInviteBattles;
 @property (nonatomic, assign) uint8_t difficultyTier;
 @property (nonatomic, assign) uint8_t maxPartyPerPlayer;
 @property (nonatomic, assign) uint8_t partnerPartyCount;
@@ -142,6 +144,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)cancelActiveTrade NS_SWIFT_NAME(cancelActiveTrade());
 - (void)clearTradeCompletedNotice NS_SWIFT_NAME(clearTradeCompletedNotice());
 
+- (void)setAutoInviteBattles:(BOOL)enabled NS_SWIFT_NAME(setAutoInviteBattles(_:));
 - (void)sendBattleInviteKind:(uint8_t)battleKind trainerOrSpeciesId:(uint16_t)targetId NS_SWIFT_NAME(sendBattleInvite(kind:trainerOrSpeciesId:));
 - (void)acceptPendingBattleInvite NS_SWIFT_NAME(acceptPendingBattleInvite());
 - (void)declinePendingBattleInvite NS_SWIFT_NAME(declinePendingBattleInvite());

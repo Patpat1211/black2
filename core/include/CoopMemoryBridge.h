@@ -31,6 +31,10 @@ struct CoopHudStatus {
     bool localInOverworld = false;
     bool sameMapAsPartner = false;
     bool partnerMmdlVisible = false;
+    bool partnerFollowerVisible = false;
+    uint16_t localFollowerObjCode = 0;
+    uint16_t partnerFollowerObjCode = 0;
+    bool autoInviteBattles = true;
     CoopSessionPhase sessionPhase = CoopSessionPhase::Offline;
     CoopDifficultyTier difficultyTier = CoopDifficultyTier::BalancedCoop2P;
     uint8_t maxPartyPerPlayer = RomConstants::kMaxCoopPartyPerPlayer;
@@ -144,6 +148,7 @@ public:
     uint16_t BoundUdpPort() const;
 
     bool IsSaveStateAllowed() const;
+    uint32_t DebugReadRam32(uint32_t addr) const { std::lock_guard<std::mutex> lock(mutex_); return ReadRam32(addr); }
     CoopHudStatus GetHudStatus() const;
     ShadowWorldManager& ShadowWorld() { return shadowWorld_; }
 
@@ -335,17 +340,20 @@ private:
     bool pendingPartnerAcceptLaunch_ = false;
     uint32_t activeNativeBattleId_ = 0;
     uint32_t nativeBattleInviteSentFrame_ = 0;
+    uint32_t remoteLaunchStartFrame_ = 0;
     uint8_t nativeBattleLocalClientId_ = 0;
     uint8_t nativeBattlePartnerClientId_ = 2;
+    uint8_t remoteClientMask_ = 0;
+    uint8_t remoteAiFailoverMask_ = 0;
     uint16_t lastForwardedTxActionSeq_ = 0;
-    uint16_t nextRxRingPushSeq_ = 1;
+    std::array<uint16_t, 4> nextRxSeatPushSeq_{1, 1, 1, 1};
     uint16_t lastSeenBattleEndedSeq_ = 0;
     uint8_t desiredBattleHookState_ = 0;
     uint8_t desiredRemoteLaunchReq_ = 0;
     PendingNativeBattleData nativeBattleData_{};
-    std::deque<NativeBattleActionPayload> rxActionQueue_;
+    std::array<std::deque<NativeBattleActionPayload>, 4> rxSeatQueues_{};
 
-    // Post-battle party preservation (protects slots #4..#6 in 3+3 Co-op & saves Guest EXP/HP!)
+    // Post-battle party preservation (protects slots #4..#6 in 3+3 Co-op & saves Guest EXP/HP/Caught Wild!)
     uint32_t origLivePartyCount_ = 0;
     std::array<std::array<uint8_t, 220>, 6> origLivePartyRaw_{};
     bool hasOrigLivePartySnapshot_ = false;
@@ -353,6 +361,9 @@ private:
     std::array<uint8_t, 3> guestBattleSourceSlots_{0, 1, 2};
     std::array<std::array<uint8_t, 220>, 3> guestBattlePartyMirror_{};
     bool hasGuestBattlePartyMirror_ = false;
+    std::array<uint8_t, 220> guestCaughtMonRaw_{};
+    bool hasGuestCaughtMon_ = false;
+    bool partnerFollowerVisible_ = false;
 };
 
 } // namespace legend

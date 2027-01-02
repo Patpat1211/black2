@@ -183,8 +183,8 @@ void TestLiveUdpAvatarSyncJoinBusyAndAiFailover() {
     assert(guest.PartnerBattleRoster().size() == 3);
     assert(host.PartnerBattleRoster()[0].species == 448);
 
-    // Simulate Guest losing network abruptly mid-battle (Host runs 220 frames with no Guest packets!)
-    for (int i = 0; i < 225; ++i) {
+    // Simulate Guest losing network abruptly mid-battle (Host runs past kCoopTurnTimeoutFrames with no Guest packets!)
+    for (uint32_t i = 0; i < RomConstants::kCoopTurnTimeoutFrames + 15u; ++i) {
         ++frame;
         host.OnVBlankFrame(frame);
     }

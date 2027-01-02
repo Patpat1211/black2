@@ -52,7 +52,9 @@ struct RomConstants {
     static constexpr uint32_t kOv12SetDrawStatusAddr = 0x021670F4;
     static constexpr uint32_t kOv12SetPosAddr = 0x02167BCC;
     static constexpr uint32_t kArm9ZoneDataGetMatrixIdAddr = 0x02018894;
-    static constexpr uint16_t kPartnerMmdlObjId = 0x00FE; // Reserved Co-op Partner objId (0xFF=Player, 0xDF=Follower)
+    static constexpr uint16_t kPartnerMmdlObjId = 0x00EE;         // Reserved Co-op Partner objId (0xFF=Player, 0xDF=Local Follower)
+    static constexpr uint16_t kPartnerFollowerMmdlObjId = 0x00ED; // Reserved Co-op Partner's Following Pokemon objId
+    static constexpr uint16_t kLocalFollowerMmdlObjId = 0x00DF;   // Legend Black 2 local Following Pokemon objId (verified live RAM!)
 
     // Custom Legend Black 2 overlays
     static constexpr uint32_t kOverlay169RamAddr = 0x06898020; // VRAM Bank H code RAM
@@ -109,7 +111,7 @@ struct RomConstants {
     static constexpr uint8_t kMaxCombinedCoopParty = 6;
     static constexpr uint8_t kGen5ExpertDoubleAiFlags = 0x87; // CHECK_BAD_MOVE | TRY_TO_FAINT | CHECK_VIABILITY | DOUBLE_BATTLE
     static constexpr uint32_t kCoopBootRamGuardFrames = 180;  // Never write LBC1 RAM during first 3s boot if unpatched
-    static constexpr uint32_t kCoopTurnTimeoutFrames = 210;   // 3.5s silence in battle -> seamless AI Partner failover
+    static constexpr uint32_t kCoopTurnTimeoutFrames = 360;   // 6.0s silence in battle -> seamless AI Partner failover (explicit LeaveRoom is instant 0ms!)
     static constexpr uint32_t kCoopReconnectWindowFrames = 1800; // 30s grace window to reconnect
 
     static constexpr uint16_t kConfigLevelCapOffMask = 0x4000; // Bit 14 of Config uint16[0]
@@ -159,6 +161,15 @@ struct CoopBattleActionSlot {
     uint16_t size;
     uint16_t pad;
     uint8_t  data[32];
+};
+
+// Per-client RX ring buffer for scalable N-player battles (seats 0..3: 1v1, 2v2 Co-op, 3v3/4v4 Multi/PvP!)
+struct CoopBattleSeatRx {
+    uint32_t writeIdx;
+    uint32_t readIdx;
+    uint16_t lastSeq;
+    uint16_t expectedSeq;
+    CoopBattleActionSlot slots[4]; // 4 * 40 = 160 bytes -> 172 bytes total per seat
 };
 
 // Shared RAM mailbox at 0x02003800 (2048 bytes max) accessed directly by both ARM9 Co-op Engine and melonDS host
@@ -284,24 +295,57 @@ struct CoopRamMailbox {
     uint8_t  launchNoExp;          // +0x16E (1 for PvP, 0 for Co-op)
     uint8_t  autoInviteBattles;    // +0x16F (1 to auto-intercept Wild/NPC/Gym/Story/E4 battles for Co-op)
 
-    // Lossless 8-slot TX & RX Ring Buffers (+0x170..+0x3FF) — zero dropped commands even on multi-faint/same-frame!
+    // Lossless 8-slot TX Ring + 4-Seat Multi-Client RX Rings (+0x170..+0x57F)
+    // Scales cleanly from 2P (1v1 PvP / 2v2 Co-op) to 3P/4P (3v3 / 4-player 2v2 Multi-Battle)!
     uint32_t txRingWriteIdx;       // +0x170 (ARM9 increments after writing txRing[idx & 7])
     uint32_t txRingReadIdx;        // +0x174 (C++ increments after sending via UDP)
-    uint32_t rxRingWriteIdx;       // +0x178 (C++ increments after writing rxRing[idx & 7])
-    uint32_t rxRingReadIdx;        // +0x17C (ARM9 increments after consuming rxRing[idx & 7])
+    uint32_t reserved178;          // +0x178
+    uint32_t reserved17C;          // +0x17C
     CoopBattleActionSlot txRing[8];// +0x180..+0x2BF (320 bytes)
-    CoopBattleActionSlot rxRing[8];// +0x2C0..+0x3FF (320 bytes)
+    CoopBattleSeatRx rxSeats[4];   // +0x2C0..+0x56F (4 * 172 = 688 bytes)
+
+    // Multi-Seat Lockstep & Launch Control Flags (+0x570..+0x57F)
+    uint8_t  remoteClientMask;     // +0x570: bitmask of remote human BTL_CLIENT seats (bits 0..3)
+    uint8_t  remoteAiFailoverMask; // +0x571: bitmask of disconnected remote seats currently driven by native AI
+    uint8_t  launchIsPvp;          // +0x572: 1 for PvP (sets wk+0x28 |= 4 so Trainer flags never mutate)
+    uint8_t  reserved573;          // +0x573
+    uint32_t reserved574[3];       // +0x574..+0x57F
+
+    // Following Pokemon Sync Block (+0x580..+0x5AF) — renders Partner's real bouncing Following Pokemon (0x00ED)!
+    uint8_t  localFollowerPresent;     // +0x580 (written by ARM9 from local 0x00FE MMdl)
+    uint8_t  localFollowerDir;         // +0x581
+    uint16_t localFollowerObjCode;     // +0x582
+    uint16_t localFollowerParam0;      // +0x584 (shiny/form/size param at MMdl+0x14)
+    uint16_t localFollowerDrawStatus;  // +0x586 (bounce/walk animation at MMdl+0x2A)
+    int32_t  localFollowerFxX;         // +0x588
+    int32_t  localFollowerFxY;         // +0x58C
+    int32_t  localFollowerFxZ;         // +0x590
+    uint32_t localFollowerMmdlPtr;     // +0x594
+
+    uint8_t  partnerFollowerPresent;    // +0x598 (written by C++ from UDP OverworldStatePayload)
+    uint8_t  partnerFollowerDir;        // +0x599
+    uint16_t partnerFollowerObjCode;    // +0x59A
+    uint16_t partnerFollowerParam0;     // +0x59C
+    uint16_t partnerFollowerDrawStatus; // +0x59E
+    int32_t  partnerFollowerFxX;        // +0x5A0
+    int32_t  partnerFollowerFxY;        // +0x5A4
+    int32_t  partnerFollowerFxZ;        // +0x5A8
+    uint32_t partnerFollowerMmdlPtr;    // +0x5AC (written by ARM9: live 0x00ED MMdl*)
 };
 #pragma pack(pop)
 
 static_assert(sizeof(Dsr1ChannelRam) == RomConstants::kDsr1Stride, "DSR1 channel stride must match 1556 bytes");
 static_assert(sizeof(CoopBattleActionSlot) == 40, "CoopBattleActionSlot must be 40 bytes");
+static_assert(sizeof(CoopBattleSeatRx) == 172, "CoopBattleSeatRx must be 172 bytes");
 static_assert(sizeof(CoopRamMailbox) <= RomConstants::kCoopMailboxSize, "CoopRamMailbox must fit inside 0x800 arena");
 static_assert(offsetof(CoopRamMailbox, battleLockstepActive) == 0xC0, "battleLockstepActive must be at +0xC0");
 static_assert(offsetof(CoopRamMailbox, txActionSeq) == 0x120, "txActionSeq must be at +0x120");
 static_assert(offsetof(CoopRamMailbox, autoInviteBattles) == 0x16F, "autoInviteBattles must be at +0x16F");
 static_assert(offsetof(CoopRamMailbox, txRingWriteIdx) == 0x170, "txRingWriteIdx must be at +0x170");
 static_assert(offsetof(CoopRamMailbox, txRing) == 0x180, "txRing must be at +0x180");
-static_assert(offsetof(CoopRamMailbox, rxRing) == 0x2C0, "rxRing must be at +0x2C0");
+static_assert(offsetof(CoopRamMailbox, rxSeats) == 0x2C0, "rxSeats must be at +0x2C0");
+static_assert(offsetof(CoopRamMailbox, remoteClientMask) == 0x570, "remoteClientMask must be at +0x570");
+static_assert(offsetof(CoopRamMailbox, localFollowerPresent) == 0x580, "localFollowerPresent must be at +0x580");
+static_assert(offsetof(CoopRamMailbox, partnerFollowerPresent) == 0x598, "partnerFollowerPresent must be at +0x598");
 
 } // namespace legend

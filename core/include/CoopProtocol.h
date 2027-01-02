@@ -200,11 +200,20 @@ struct OverworldStatePayload {
     uint8_t trainerGender;     // Exact chosen character (0=Nate, 1=Rosa)
     uint8_t trainerAvatarClass;
     uint16_t avatarGraphicId;  // Exact native ROM MMdl sprite ID (never fake UI overlay!)
-    // Extended smooth sub-tile world fx32 coordinates + Matrix ID (backwards-compatible tail!)
+    // Extended smooth sub-tile world fx32 coordinates + Matrix ID (backwards-compatible tail v4!)
     int32_t fxX;
     int32_t fxY;
     int32_t fxZ;
     uint16_t matrixId;
+    // Extended Following Pokemon live state (backwards-compatible tail v5: +20 bytes!)
+    uint8_t followerPresent;
+    uint8_t followerDir;
+    uint16_t followerObjCode;
+    uint16_t followerParam0;
+    uint16_t followerDrawStatus;
+    int32_t followerFxX;
+    int32_t followerFxY;
+    int32_t followerFxZ;
 };
 
 struct EventDeltaPayload {
@@ -342,9 +351,10 @@ struct NativeBattleReadyPayload {
 struct NativeBattleActionPayload {
     uint32_t battleId;
     uint16_t actionSeq;            // 1, 2, 3, ...
-    uint16_t cmd;                  // BTL_ADAPTER command code (0x02/0x03/0x04/0x05/0x06)
+    uint16_t cmd;                  // BTL_ADAPTER command code (0x02/0x03/0x05/0x06)
     uint16_t size;                 // 1..32
-    uint16_t reserved;
+    uint8_t senderClientId;        // BTL_CLIENT seat 0..3 (scalable for 2P / 3P / 4P!)
+    uint8_t reserved;
     uint8_t rawBytes[32];
 };
 

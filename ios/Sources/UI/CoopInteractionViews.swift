@@ -7,10 +7,11 @@ struct PartnerActionDialogView: View {
     let partnerName: String
     let partnerGender: UInt8
     let sameMap: Bool
+    let autoInviteEnabled: Bool
     let accent: Color
     let onAskTrade: () -> Void
     let onAskPvpBattle: () -> Void
-    let onAskCoopMultiBattle: () -> Void
+    let onToggleAutoCoopBattle: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
@@ -55,11 +56,13 @@ struct PartnerActionDialogView: View {
                     action: onAskPvpBattle
                 )
                 actionRow(
-                    icon: "flame.fill",
-                    title: "Mời Đánh Chung Co-op 3+3",
-                    subtitle: "Cùng đánh Gym / Boss / Wild (mỗi người chọn 3 Pokémon)",
-                    tint: .indigo,
-                    action: onAskCoopMultiBattle
+                    icon: autoInviteEnabled ? "flame.fill" : "flame",
+                    title: autoInviteEnabled ? "Tự Mời Co-op 2v2: ĐANG BẬT" : "Tự Mời Co-op 2v2: ĐANG TẮT",
+                    subtitle: autoInviteEnabled
+                        ? "Gặp Quái Wild / NPC / Gym / E4 sẽ tự mời đồng đội đánh 3+3 cùng bạn"
+                        : "Chạm để bật tự động mời đồng đội khi bạn gặp trận đấu",
+                    tint: autoInviteEnabled ? .indigo : .gray,
+                    action: onToggleAutoCoopBattle
                 )
             }
         }

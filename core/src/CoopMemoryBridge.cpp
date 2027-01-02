@@ -422,6 +422,13 @@ GuestMergeStats CoopMemoryBridge::LeaveRoom(uint8_t* outGuestPersonalEventWork) 
     StopNetworkThread();
     std::lock_guard<std::mutex> lock(mutex_);
     if (connected_ && socket_.IsOpen()) {
+        if (outgoingNativeBattlePending_) {
+            NativeBattleCancelPayload c{};
+            c.battleId = activeNativeBattleId_;
+            c.reason = 0u;
+            const auto cancelPkt = EncodePacket(CoopPacketType::NativeBattleCancel, sessionId_, nextSeq_++, lastAckedSeq_, kFlagReliable, &c, sizeof(c));
+            socket_.SendTo(peerEndpoint_, cancelPkt.data(), cancelPkt.size());
+        }
         const auto bye = EncodePacket(CoopPacketType::Goodbye, sessionId_, nextSeq_++, lastAckedSeq_, kFlagReliable, nullptr, 0);
         socket_.SendTo(peerEndpoint_, bye.data(), bye.size());
     }
@@ -438,16 +445,38 @@ GuestMergeStats CoopMemoryBridge::LeaveRoom(uint8_t* outGuestPersonalEventWork) 
     connected_ = false;
     isHost_ = false;
     standbyHostInBattle_ = false;
-    inCoopBattle_ = false;
-    battleControlMode_ = CoopBattleControlMode::None;
     pendingBattleInvite_ = false;
     pendingInteractKind_ = CoopInteractKind::None;
     outgoingInteractKind_ = CoopInteractKind::None;
     ResetTradeStateLocked();
-    ResetNativeBattleStateLocked();
     partnerBattleRosterCount_ = 0;
     partnerLiveParty_.clear();
     partnerOverworld_ = OverworldStatePayload{};
+    partnerFollowerVisible_ = false;
+
+    if (nativeBattleActive_) {
+        // CRITICAL: Never freeze the leaver's active battle! Switch disconnected remote seat(s)
+        // to native Gen 5 AI Takeover until the current battle exits cleanly (and restores slots #4..#6 / EXP)!
+        inCoopBattle_ = true;
+        battleControlMode_ = CoopBattleControlMode::AiPartnerFailover;
+        remoteAiFailoverMask_ = remoteClientMask_ ? remoteClientMask_ : static_cast<uint8_t>(1u << (nativeBattlePartnerClientId_ & 3u));
+        const uint8_t aiOn = 1u;
+        WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, battleAiFailoverActive), &aiOn, 1);
+        WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, remoteAiFailoverMask), &remoteAiFailoverMask_, 1);
+    } else {
+        // Release any pending pre-battle intercept or Heap-4 remote launch cleanly!
+        if (outgoingNativeBattlePending_) {
+            const uint8_t solo = 3u;
+            WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, battleHookState), &solo, 1);
+        }
+        if (remoteLaunchStartFrame_ != 0u) {
+            const uint8_t abortFree = 4u;
+            WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, remoteBattleLaunchReq), &abortFree, 1);
+        }
+        inCoopBattle_ = false;
+        battleControlMode_ = CoopBattleControlMode::None;
+        ResetNativeBattleStateLocked();
+    }
     return stats;
 }
 
@@ -536,6 +565,10 @@ void CoopMemoryBridge::TriggerMidBattleAiFailoverLocked(uint32_t frameCounter) {
     connected_ = false;
     droppedPartnerName_ = partnerName_;
     reconnectWindowUntilFrame_ = frameCounter + RomConstants::kCoopReconnectWindowFrames;
+    remoteAiFailoverMask_ = remoteClientMask_ ? remoteClientMask_ : static_cast<uint8_t>(1u << (nativeBattlePartnerClientId_ & 3u));
+    const uint8_t aiOn = 1u;
+    WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, battleAiFailoverActive), &aiOn, 1);
+    WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, remoteAiFailoverMask), &remoteAiFailoverMask_, 1);
 }
 
 void CoopMemoryBridge::ServiceLbc1Mailbox(uint32_t frameCounter) {
@@ -581,6 +614,7 @@ void CoopMemoryBridge::ServiceLbc1Mailbox(uint32_t frameCounter) {
         romHookActive_ = true;
         localInOverworld_ = (box.localInOverworld != 0);
         partnerMmdlVisible_ = (box.partnerMmdlPtr >= RomConstants::kMainRamBase);
+        partnerFollowerVisible_ = (box.partnerFollowerMmdlPtr >= RomConstants::kMainRamBase);
         livePokePartyPtr_ = box.pokePartyPtr;
         liveMyStatusPtr_ = box.myStatusPtr;
         liveZukanPtr_ = box.zukanPtr;
@@ -604,6 +638,16 @@ void CoopMemoryBridge::ServiceLbc1Mailbox(uint32_t frameCounter) {
             }
             localBadgeMask_ = box.localBadgeMask;
             localConfig0_ = box.localConfig0;
+
+            // Export local Following Pokemon (0x00FE) live state for real-time Partner rendering!
+            localOverworld_.followerPresent = box.localFollowerPresent;
+            localOverworld_.followerDir = box.localFollowerDir;
+            localOverworld_.followerObjCode = box.localFollowerObjCode;
+            localOverworld_.followerParam0 = box.localFollowerParam0;
+            localOverworld_.followerDrawStatus = box.localFollowerDrawStatus;
+            localOverworld_.followerFxX = box.localFollowerFxX;
+            localOverworld_.followerFxY = box.localFollowerFxY;
+            localOverworld_.followerFxZ = box.localFollowerFxZ;
 
             if (box.partnerInteractSeq != lastSeenInteractSeq_) {
                 lastSeenInteractSeq_ = box.partnerInteractSeq;
@@ -705,8 +749,18 @@ void CoopMemoryBridge::ServiceLbc1Mailbox(uint32_t frameCounter) {
         ? 0x07
         : RomConstants::kGen5ExpertDoubleAiFlags;
 
+    // Write Partner's Following Pokemon (0x00ED) desired state so ARM9 spawns & bounces it right behind Partner!
+    box.partnerFollowerPresent = (box.partnerPresent && partnerOverworld_.followerPresent && partnerOverworld_.followerObjCode != 0u) ? 1u : 0u;
+    box.partnerFollowerDir = partnerOverworld_.followerDir & 3u;
+    box.partnerFollowerObjCode = partnerOverworld_.followerObjCode;
+    box.partnerFollowerParam0 = partnerOverworld_.followerParam0;
+    box.partnerFollowerDrawStatus = partnerOverworld_.followerDrawStatus;
+    box.partnerFollowerFxX = partnerOverworld_.followerFxX != 0 ? partnerOverworld_.followerFxX : targetFxX;
+    box.partnerFollowerFxY = partnerOverworld_.followerFxY != 0 ? partnerOverworld_.followerFxY : targetFxY;
+    box.partnerFollowerFxZ = partnerOverworld_.followerFxZ != 0 ? partnerOverworld_.followerFxZ : targetFxZ;
+
     // First initialization writes the full zeroed struct so +0x0C..+0x53 never hold stale RAM bytes;
-    // subsequent frames write ONLY emulator-owned fields (do NOT overwrite ARM9 telemetry 0x0C, 0x14..0x53!).
+    // subsequent frames write ONLY emulator-owned fields (do NOT overwrite ARM9 telemetry!).
     if (!needFullWrite) {
         WriteRam32(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, magic), box.magic);
         WriteRam32(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, protocolVersion), box.protocolVersion);
@@ -721,6 +775,11 @@ void CoopMemoryBridge::ServiceLbc1Mailbox(uint32_t frameCounter) {
             RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, partnerMatrixId),
             &box.partnerMatrixId,
             sizeof(box.partnerMatrixId)
+        );
+        WriteRamBytes(
+            RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, partnerFollowerPresent),
+            &box.partnerFollowerPresent,
+            offsetof(CoopRamMailbox, partnerFollowerMmdlPtr) - offsetof(CoopRamMailbox, partnerFollowerPresent)
         );
     } else {
         WriteRamBytes(RomConstants::kCoopMailboxRamAddr, &box, sizeof(box));
@@ -739,18 +798,22 @@ void CoopMemoryBridge::ResetNativeBattleStateLocked() {
     pendingPartnerAcceptLaunch_ = false;
     activeNativeBattleId_ = 0;
     nativeBattleInviteSentFrame_ = 0;
+    remoteLaunchStartFrame_ = 0;
     nativeBattleLocalClientId_ = 0;
     nativeBattlePartnerClientId_ = 2;
+    remoteClientMask_ = 0;
+    remoteAiFailoverMask_ = 0;
     lastForwardedTxActionSeq_ = 0;
-    nextRxRingPushSeq_ = 1;
+    nextRxSeatPushSeq_.fill(1u);
     desiredBattleHookState_ = 0;
     desiredRemoteLaunchReq_ = 0;
     nativeBattleData_ = PendingNativeBattleData{};
-    rxActionQueue_.clear();
+    for (auto& q : rxSeatQueues_) q.clear();
     hasOrigLivePartySnapshot_ = false;
     origLivePartyCount_ = 0;
     hasGuestBattlePartyMirror_ = false;
     guestBattlePartyMonCount_ = 0;
+    hasGuestCaughtMon_ = false;
 }
 
 void CoopMemoryBridge::ReadTrainerDataFromRamLocked(
@@ -882,19 +945,15 @@ void CoopMemoryBridge::InstallDynamicBattleHooksLocked() {
             WriteRamBytes(kOv167SingleTrInitBneAddr, &kOv167SingleTrInitBAlways, 2);
             WriteRamBytes(kOv167SetModeAddr, &kOv167SetModeForced, 2);
 
-            if (nativeBattleLocalClientId_ == 2u) {
-                // Guest Co-op 2v2 Multi-Battle: client[2] = Human UI, client[0] = Lockstepped Partner
-                WriteRamBytes(kOv167MultiCmpAddr, &kOv167MultiCmpClient2, 2);
-                WriteRamBytes(kOv167PvpClient0AiAddr, &kOv167PvpClient0AiOrig, 2);
-                WriteRam32(kOv167PvpClient1CallAddr, kOv167PvpClient1CallOrig);
-            } else if (nativeBattleLocalClientId_ == 1u) {
+            if (nativeBattleIsPvp_ && nativeBattleLocalClientId_ == 1u) {
                 // Guest 1v1 PvP: client[1] = Human UI, client[0] = Lockstepped Host
                 WriteRamBytes(kOv167MultiCmpAddr, &kOv167MultiCmpOrig, 2);
                 WriteRamBytes(kOv167PvpClient0AiAddr, &kOv167PvpClient0AiSet, 2);
                 WriteRam32(kOv167PvpClient1CallAddr, blPvpClient1);
             } else {
-                // Host (Client 0): default client[0] = Human UI, partner = AI/Lockstepped
-                WriteRamBytes(kOv167MultiCmpAddr, &kOv167MultiCmpOrig, 2);
+                // Multi-Battle (scalable for ANY seat 0..3: 2v2 Co-op, 3P/4P Multi/PvP!) or Host PvP (seat 0):
+                const uint16_t cmpSeat = static_cast<uint16_t>(0x2D00u | (nativeBattleLocalClientId_ & 3u));
+                WriteRamBytes(kOv167MultiCmpAddr, &cmpSeat, 2);
                 WriteRamBytes(kOv167PvpClient0AiAddr, &kOv167PvpClient0AiOrig, 2);
                 WriteRam32(kOv167PvpClient1CallAddr, kOv167PvpClient1CallOrig);
             }
@@ -1131,32 +1190,43 @@ void CoopMemoryBridge::CompleteInitiatorCoopFillLocked(CoopRamMailbox& box) {
         if (IsValidMainRamPtr(t3)) WriteRam32(t3 + 0x08u, inv.trainerAiBit[3]);
     }
 
-    // 4. Arm Lockstep Mailbox + OV[167] Hooks!
+    // 4. Arm Lockstep Mailbox + 4-Seat Multi-Client RX Rings + OV[167] Hooks!
     nativeBattleActive_ = true;
     nativeBattleIsPvp_ = false;
     nativeBattleLocalClientId_ = 0u;
     nativeBattlePartnerClientId_ = 2u;
+    remoteClientMask_ = static_cast<uint8_t>(1u << nativeBattlePartnerClientId_);
+    remoteAiFailoverMask_ = 0u;
     outgoingNativeBattlePending_ = false;
     inCoopBattle_ = true;
     battleControlMode_ = CoopBattleControlMode::LivePartnerLockstep;
     battleTurnNumber_ = 1;
     lastForwardedTxActionSeq_ = 0;
-    nextRxRingPushSeq_ = 1;
-    rxActionQueue_.clear();
+    nextRxSeatPushSeq_.fill(1u);
+    for (auto& q : rxSeatQueues_) q.clear();
 
     WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, localBattleClientId), &nativeBattleLocalClientId_, 1);
     WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, partnerBattleClientId), &nativeBattlePartnerClientId_, 1);
+    WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, remoteClientMask), &remoteClientMask_, 1);
+    WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, remoteAiFailoverMask), &remoteAiFailoverMask_, 1);
     WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, battlePrngSeed), inv.prngSeed, sizeof(inv.prngSeed));
     const uint16_t zeroSeq = 0u, oneSeq = 1u;
     const uint32_t zeroIdx = 0u;
     const uint8_t lockOn = 1u;
+    const uint8_t aiOff = 0u;
+    WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, battleAiFailoverActive), &aiOff, 1);
     WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, txActionSeq), &zeroSeq, 2);
     WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, rxActionSeq), &zeroSeq, 2);
     WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, expectedRxActionSeq), &oneSeq, 2);
     WriteRam32(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, txRingWriteIdx), zeroIdx);
     WriteRam32(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, txRingReadIdx), zeroIdx);
-    WriteRam32(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, rxRingWriteIdx), zeroIdx);
-    WriteRam32(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, rxRingReadIdx), zeroIdx);
+    for (uint32_t s = 0; s < 4u; ++s) {
+        const uint32_t seatBase = RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, rxSeats) + s * sizeof(CoopBattleSeatRx);
+        WriteRam32(seatBase + offsetof(CoopBattleSeatRx, writeIdx), zeroIdx);
+        WriteRam32(seatBase + offsetof(CoopBattleSeatRx, readIdx), zeroIdx);
+        WriteRamBytes(seatBase + offsetof(CoopBattleSeatRx, lastSeq), &zeroSeq, 2);
+        WriteRamBytes(seatBase + offsetof(CoopBattleSeatRx, expectedSeq), &oneSeq, 2);
+    }
     WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, battleLockstepActive), &lockOn, 1);
 
     const uint8_t launchState = 5u;
@@ -1297,14 +1367,29 @@ void CoopMemoryBridge::CompleteRemoteBattleFillLocked(CoopRamMailbox& box) {
     battleControlMode_ = CoopBattleControlMode::LivePartnerLockstep;
     battleTurnNumber_ = 1;
     lastForwardedTxActionSeq_ = 0;
-    nextRxRingPushSeq_ = 1;
-    rxActionQueue_.clear();
+    remoteLaunchStartFrame_ = 0;
+    remoteClientMask_ = static_cast<uint8_t>(1u << (nativeBattlePartnerClientId_ & 3u));
+    remoteAiFailoverMask_ = 0u;
+    nextRxSeatPushSeq_.fill(1u);
+    for (auto& q : rxSeatQueues_) q.clear();
 
     const uint32_t zeroIdx = 0u;
+    const uint16_t zeroSeq = 0u, oneSeq = 1u;
+    const uint8_t aiOff = 0u;
+    const uint8_t pvpFlag = isPvp ? 1u : 0u;
+    WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, battleAiFailoverActive), &aiOff, 1);
+    WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchIsPvp), &pvpFlag, 1);
+    WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, remoteClientMask), &remoteClientMask_, 1);
+    WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, remoteAiFailoverMask), &remoteAiFailoverMask_, 1);
     WriteRam32(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, txRingWriteIdx), zeroIdx);
     WriteRam32(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, txRingReadIdx), zeroIdx);
-    WriteRam32(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, rxRingWriteIdx), zeroIdx);
-    WriteRam32(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, rxRingReadIdx), zeroIdx);
+    for (uint32_t s = 0; s < 4u; ++s) {
+        const uint32_t seatBase = RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, rxSeats) + s * sizeof(CoopBattleSeatRx);
+        WriteRam32(seatBase + offsetof(CoopBattleSeatRx, writeIdx), zeroIdx);
+        WriteRam32(seatBase + offsetof(CoopBattleSeatRx, readIdx), zeroIdx);
+        WriteRamBytes(seatBase + offsetof(CoopBattleSeatRx, lastSeq), &zeroSeq, 2);
+        WriteRamBytes(seatBase + offsetof(CoopBattleSeatRx, expectedSeq), &oneSeq, 2);
+    }
     WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, localBattleClientId), &nativeBattleLocalClientId_, 1);
     WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, partnerBattleClientId), &nativeBattlePartnerClientId_, 1);
     WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, battlePrngSeed), inv.prngSeed, sizeof(inv.prngSeed));
@@ -1396,11 +1481,11 @@ void CoopMemoryBridge::HandleNativeBattleEndedLocked(CoopRamMailbox& box) {
             WriteRam32(livePokePartyPtr_ + 4u, restoredCnt);
         }
         // 2. On Guest Co-op: write back Guest's mirrored battle party slots 0..guestCount-1 so
-        // Guest ALSO keeps earned HP, PP, EXP, and Levels from the Co-op Multi-Battle!
+        // Guest ALSO keeps earned HP, PP, EXP, Levels, AND any Wild Pokemon Guest caught in Co-op!
         // Safety guard: never leave Guest in Overworld with 0 HP across ALL party slots!
         if (!nativeBattleIsInitiator_ && hasGuestBattlePartyMirror_ &&
             IsValidMainRamPtr(livePokePartyPtr_)) {
-            const uint32_t liveCnt = ReadRam32(livePokePartyPtr_ + 4u);
+            uint32_t liveCnt = ReadRam32(livePokePartyPtr_ + 4u);
             const uint32_t copyCnt = std::min<uint32_t>(guestBattlePartyMonCount_, liveCnt);
             bool anyAliveAfterWrite = false;
             for (uint32_t i = 0; i < copyCnt; ++i) {
@@ -1422,6 +1507,23 @@ void CoopMemoryBridge::HandleNativeBattleEndedLocked(CoopRamMailbox& box) {
                     const uint32_t dstSlot = guestBattleSourceSlots_[i];
                     if (dstSlot < liveCnt) {
                         WriteRamBytes(livePokePartyPtr_ + 8u + dstSlot * 220u, guestBattlePartyMirror_[i].data(), 220u);
+                    }
+                }
+            }
+            // If Guest caught a Wild Pokemon during Co-op 2v2 and has room in Party, add it + register Pokedex!
+            if (hasGuestCaughtMon_ && liveCnt < 6u) {
+                DecryptedGen5Mon caughtDec{};
+                if (DecryptGen5PartyPokemon(guestCaughtMonRaw_.data(), caughtDec) && caughtDec.species > 0u) {
+                    WriteRamBytes(livePokePartyPtr_ + 8u + liveCnt * 220u, guestCaughtMonRaw_.data(), 220u);
+                    WriteRam32(livePokePartyPtr_ + 4u, liveCnt + 1u);
+                    if (liveZukanPtr_ >= RomConstants::kMainRamBase &&
+                        (liveZukanPtr_ - RomConstants::kMainRamBase) + 0x4DCu <= mainRamSize_) {
+                        RegisterSpeciesInZukan(
+                            mainRam_ + (liveZukanPtr_ - RomConstants::kMainRamBase),
+                            0x4DCu,
+                            caughtDec.species,
+                            caughtDec.gender
+                        );
                     }
                 }
             }
@@ -1487,7 +1589,7 @@ void CoopMemoryBridge::ServiceNativeBattleEngineLocked(CoopRamMailbox& box, uint
         if (guestCnt > 0u && (nativeBattleData_.slotReceivedMask[1] & needMask) == needMask) {
             const auto& inv = nativeBattleData_.invite;
             const uint8_t req = 1u;
-            const uint8_t comp = 1u, rule = 0u, multi = 0u, myCid = 0u, pmask = 0x03u, tmask = 0x03u, noExp = 1u;
+            const uint8_t comp = 1u, rule = 0u, multi = 0u, myCid = 0u, pmask = 0x03u, tmask = 0x03u, noExp = 1u, isPvp = 1u;
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchCompetitor), &comp, 1);
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchRule), &rule, 1);
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchMultiMode), &multi, 1);
@@ -1498,13 +1600,21 @@ void CoopMemoryBridge::ServiceNativeBattleEngineLocked(CoopRamMailbox& box, uint
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchWinBgmId), &inv.winBgmId, 2);
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchFieldSit), inv.fieldSit, 16);
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchNoExp), &noExp, 1);
+            WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchIsPvp), &isPvp, 1);
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, remoteBattleLaunchReq), &req, 1);
+            remoteLaunchStartFrame_ = frameCounter;
             outgoingNativeBattlePending_ = false;
         }
     }
 
     // 4. Guest Co-op / PvP Launch Step 2: ARM9 allocated Heap-4 BtlSetup + Parties -> populate once all mon chunks arrived!
-    if (box.remoteBattleLaunchReq == 2u && nativeBattleData_.hasInvite) {
+    // Watchdog: if disconnected or timed out (> 15s) before launch, trigger req=4 so ARM9 frees Heap-4 BtlSetup cleanly!
+    if ((box.remoteBattleLaunchReq == 1u || box.remoteBattleLaunchReq == 2u) &&
+        (!connected_ || (remoteLaunchStartFrame_ > 0u && frameCounter > remoteLaunchStartFrame_ + 900u))) {
+        const uint8_t abortFree = (box.remoteBattleLaunchReq == 2u) ? 4u : 0u;
+        WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, remoteBattleLaunchReq), &abortFree, 1);
+        remoteLaunchStartFrame_ = 0u;
+    } else if (box.remoteBattleLaunchReq == 2u && nativeBattleData_.hasInvite) {
         const auto& inv = nativeBattleData_.invite;
         auto slotReady = [&](int slot, uint8_t cnt) -> bool {
             if (cnt == 0u) return true;
@@ -1520,15 +1630,21 @@ void CoopMemoryBridge::ServiceNativeBattleEngineLocked(CoopRamMailbox& box, uint
         }
     }
 
-    // 5. Active Native OV[167] Battle Action Lockstep Pump (TX -> UDP -> RX Queue -> Mailbox)
+    // 5. Active Native OV[167] Battle Action Lockstep Pump (TX -> UDP -> 4-Seat RX Queues -> Mailbox)
     if (nativeBattleActive_) {
-        // Mirror Guest's live battle party[0] every 15 frames so EXP/HP/Level persist on Co-op battle exit
+        // Mirror Guest's live battle party[0] every 15 frames so EXP/HP/Level AND any caught Wild Pokemon persist!
         if (!nativeBattleIsPvp_ && !nativeBattleIsInitiator_ && (frameCounter % 15u == 0u) &&
             IsValidMainRamPtr(box.allocPartyPtr[0]) && guestBattlePartyMonCount_ >= 1u && guestBattlePartyMonCount_ <= 3u) {
+            const uint32_t liveBattleCnt = ReadRam32(box.allocPartyPtr[0] + 4u);
             for (uint32_t i = 0; i < guestBattlePartyMonCount_; ++i) {
                 ReadRamBytes(box.allocPartyPtr[0] + 8u + i * 220u, guestBattlePartyMirror_[i].data(), 220u);
             }
             hasGuestBattlePartyMirror_ = true;
+            if (liveBattleCnt > guestBattlePartyMonCount_ && liveBattleCnt <= 6u) {
+                if (ReadRamBytes(box.allocPartyPtr[0] + 8u + guestBattlePartyMonCount_ * 220u, guestCaughtMonRaw_.data(), 220u)) {
+                    hasGuestCaughtMon_ = true;
+                }
+            }
         }
 
         // TX: Drain ALL queued local player decisions from lossless 8-slot txRing -> UDP!
@@ -1541,6 +1657,7 @@ void CoopMemoryBridge::ServiceNativeBattleEngineLocked(CoopRamMailbox& box, uint
             act.actionSeq = slot.seq;
             act.cmd = slot.cmd;
             act.size = std::min<uint16_t>(slot.size, static_cast<uint16_t>(32u));
+            act.senderClientId = nativeBattleLocalClientId_;
             std::memcpy(act.rawBytes, slot.data, act.size);
             lastForwardedTxActionSeq_ = slot.seq;
             ++battleTurnNumber_;
@@ -1553,33 +1670,38 @@ void CoopMemoryBridge::ServiceNativeBattleEngineLocked(CoopRamMailbox& box, uint
             WriteRam32(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, txRingReadIdx), txR);
         }
 
-        // RX: Push ALL ready ordered partner actions into lossless 8-slot rxRing!
-        while (!rxActionQueue_.empty() && rxActionQueue_.front().actionSeq < nextRxRingPushSeq_) {
-            rxActionQueue_.pop_front();
-        }
-        uint32_t rxW = box.rxRingWriteIdx;
-        const uint32_t rxR = box.rxRingReadIdx;
-        while (!rxActionQueue_.empty() &&
-               (rxW - rxR) < 8u &&
-               rxActionQueue_.front().actionSeq == nextRxRingPushSeq_) {
-            const auto act = rxActionQueue_.front();
-            rxActionQueue_.pop_front();
-            CoopBattleActionSlot slot{};
-            slot.seq = act.actionSeq;
-            slot.cmd = act.cmd;
-            slot.size = std::min<uint16_t>(act.size, static_cast<uint16_t>(32u));
-            slot.pad = 0u;
-            std::memcpy(slot.data, act.rawBytes, slot.size);
-            WriteRamBytes(
-                RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, rxRing) + (rxW & 7u) * sizeof(CoopBattleActionSlot),
-                &slot,
-                sizeof(slot)
-            );
-            ++rxW;
-            ++nextRxRingPushSeq_;
-        }
-        if (rxW != box.rxRingWriteIdx) {
-            WriteRam32(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, rxRingWriteIdx), rxW);
+        // RX: Push ALL ready ordered remote actions into per-seat 4-slot rxSeats[cid] (scales cleanly 2P -> 3P/4P!)
+        for (uint32_t cid = 0; cid < 4u; ++cid) {
+            auto& q = rxSeatQueues_[cid];
+            while (!q.empty() && q.front().actionSeq < nextRxSeatPushSeq_[cid]) {
+                q.pop_front();
+            }
+            if (q.empty()) continue;
+            uint32_t rxW = box.rxSeats[cid].writeIdx;
+            const uint32_t rxR = box.rxSeats[cid].readIdx;
+            const uint32_t seatBase = RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, rxSeats) + cid * sizeof(CoopBattleSeatRx);
+            while (!q.empty() &&
+                   (rxW - rxR) < 4u &&
+                   q.front().actionSeq == nextRxSeatPushSeq_[cid]) {
+                const auto act = q.front();
+                q.pop_front();
+                CoopBattleActionSlot slot{};
+                slot.seq = act.actionSeq;
+                slot.cmd = act.cmd;
+                slot.size = std::min<uint16_t>(act.size, static_cast<uint16_t>(32u));
+                slot.pad = static_cast<uint16_t>(cid);
+                std::memcpy(slot.data, act.rawBytes, slot.size);
+                WriteRamBytes(
+                    seatBase + offsetof(CoopBattleSeatRx, slots) + (rxW & 3u) * sizeof(CoopBattleActionSlot),
+                    &slot,
+                    sizeof(slot)
+                );
+                ++rxW;
+                ++nextRxSeatPushSeq_[cid];
+            }
+            if (rxW != box.rxSeats[cid].writeIdx) {
+                WriteRam32(seatBase + offsetof(CoopBattleSeatRx, writeIdx), rxW);
+            }
         }
     }
 }
@@ -2160,25 +2282,25 @@ void CoopMemoryBridge::HandlePacket(
         }
 
         case CoopPacketType::OverworldState: {
-            // Backwards-compatible with 20B (Android legacy), 32B (fx32 v3), and 34B (fx32+matrixId v4)!
+            // Backwards-compatible with 20B (Android legacy), 32B (fx32 v3), 34B (v4), and 54B (Follower v5)!
+            OverworldStatePayload parsed{};
             if (payload.size() == sizeof(OverworldStatePayload)) {
-                std::memcpy(&partnerOverworld_, payload.data(), sizeof(partnerOverworld_));
-            } else if (payload.size() == sizeof(OverworldStatePayload) - 2u) {
-                OverworldStatePayload v3{};
-                std::memcpy(&v3, payload.data(), payload.size());
-                v3.matrixId = 0xFFFFu;
-                partnerOverworld_ = v3;
-            } else if (payload.size() == sizeof(OverworldStatePayload) - 14u) {
-                OverworldStatePayload legacy{};
-                std::memcpy(&legacy, payload.data(), payload.size());
-                legacy.fxX = (static_cast<int32_t>(legacy.x) << 16) | 0x8000;
-                legacy.fxY = (static_cast<int32_t>(legacy.y) << 16) | 0x8000;
-                legacy.fxZ = 0;
-                legacy.matrixId = 0xFFFFu;
-                partnerOverworld_ = legacy;
+                std::memcpy(&parsed, payload.data(), sizeof(parsed));
+            } else if (payload.size() == 34u) {
+                std::memcpy(&parsed, payload.data(), 34u);
+            } else if (payload.size() == 32u) {
+                std::memcpy(&parsed, payload.data(), 32u);
+                parsed.matrixId = 0xFFFFu;
+            } else if (payload.size() == 20u) {
+                std::memcpy(&parsed, payload.data(), 20u);
+                parsed.fxX = (static_cast<int32_t>(parsed.x) << 16) | 0x8000;
+                parsed.fxY = (static_cast<int32_t>(parsed.y) << 16) | 0x8000;
+                parsed.fxZ = 0;
+                parsed.matrixId = 0xFFFFu;
             } else {
                 return;
             }
+            partnerOverworld_ = parsed;
             if (!isHost_ && standbyHostInBattle_ && partnerOverworld_.inBattle == 0) {
                 standbyHostInBattle_ = false;
             }
@@ -2330,6 +2452,21 @@ void CoopMemoryBridge::HandlePacket(
             if (payload.size() == sizeof(NativeBattleInvitePayload)) {
                 NativeBattleInvitePayload inv{};
                 std::memcpy(&inv, payload.data(), sizeof(inv));
+
+                // Race & Busy Guard: if we are ALREADY in a battle, intercepting our own battle simultaneously,
+                // trading, or not in Overworld (e.g. Title/Save/Battle), reply declined immediately so Initiator
+                // proceeds Solo cleanly instead of stalling for 20 seconds!
+                const bool busyForCoop =
+                    nativeBattleActive_ || inCoopBattle_ || outgoingNativeBattlePending_ ||
+                    tradeSessionActive_ || (romHookActive_ && !localInOverworld_);
+                if (busyForCoop) {
+                    NativeBattleReadyPayload busyReply{};
+                    busyReply.battleId = inv.battleId;
+                    busyReply.accepted = 0u;
+                    SendReliableLocked(peerEndpoint_, CoopPacketType::NativeBattleReady, &busyReply, sizeof(busyReply));
+                    break;
+                }
+
                 nativeBattleData_ = PendingNativeBattleData{};
                 nativeBattleData_.invite = inv;
                 nativeBattleData_.hasInvite = true;
@@ -2396,7 +2533,7 @@ void CoopMemoryBridge::HandlePacket(
 
                                 // Arm Guest's ARM9 remoteBattleLaunchReq = 1 (Client 1 = 1v1 PvP Guest!)
                                 const auto& inv = nativeBattleData_.invite;
-                                const uint8_t req = 1u, comp = 1u, rule = 0u, multi = 0u, myCid = 1u, pmask = 0x03u, tmask = 0x03u, noExp = 1u;
+                                const uint8_t req = 1u, comp = 1u, rule = 0u, multi = 0u, myCid = 1u, pmask = 0x03u, tmask = 0x03u, noExp = 1u, isPvp = 1u;
                                 WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchCompetitor), &comp, 1);
                                 WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchRule), &rule, 1);
                                 WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchMultiMode), &multi, 1);
@@ -2407,7 +2544,9 @@ void CoopMemoryBridge::HandlePacket(
                                 WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchWinBgmId), &inv.winBgmId, 2);
                                 WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchFieldSit), inv.fieldSit, 16);
                                 WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchNoExp), &noExp, 1);
+                                WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchIsPvp), &isPvp, 1);
                                 WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, remoteBattleLaunchReq), &req, 1);
+                                remoteLaunchStartFrame_ = frameCounter;
                             }
                         }
                     }
@@ -2439,17 +2578,22 @@ void CoopMemoryBridge::HandlePacket(
                 NativeBattleActionPayload act{};
                 std::memcpy(&act, payload.data(), sizeof(act));
                 if (act.battleId == activeNativeBattleId_) {
-                    // Insert in strict ascending actionSeq order (deduplicating any retransmits)
+                    // Route to sender's BTL_CLIENT seat (0..3); fallback to partnerClientId for older builds!
+                    uint8_t seatCid = act.senderClientId;
+                    if (seatCid >= 4u || (remoteClientMask_ != 0u && !(remoteClientMask_ & (1u << seatCid)))) {
+                        seatCid = nativeBattlePartnerClientId_ & 3u;
+                    }
+                    auto& q = rxSeatQueues_[seatCid];
                     bool dup = false;
-                    auto it = rxActionQueue_.begin();
-                    while (it != rxActionQueue_.end() && it->actionSeq < act.actionSeq) {
+                    auto it = q.begin();
+                    while (it != q.end() && it->actionSeq < act.actionSeq) {
                         ++it;
                     }
-                    if (it != rxActionQueue_.end() && it->actionSeq == act.actionSeq) {
+                    if (it != q.end() && it->actionSeq == act.actionSeq) {
                         dup = true;
                     }
                     if (!dup) {
-                        rxActionQueue_.insert(it, act);
+                        q.insert(it, act);
                     }
                 }
             }
@@ -2537,7 +2681,7 @@ void CoopMemoryBridge::HandlePacket(
         }
 
         case CoopPacketType::Goodbye: {
-            if (inCoopBattle_) {
+            if (inCoopBattle_ || nativeBattleActive_) {
                 TriggerMidBattleAiFailoverLocked(frameCounter);
             } else {
                 connected_ = false;
@@ -2545,10 +2689,21 @@ void CoopMemoryBridge::HandlePacket(
                 pendingBattleInvite_ = false;
                 pendingInteractKind_ = CoopInteractKind::None;
                 outgoingInteractKind_ = CoopInteractKind::None;
+                if (outgoingNativeBattlePending_) {
+                    const uint8_t solo = 3u;
+                    WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, battleHookState), &solo, 1);
+                    outgoingNativeBattlePending_ = false;
+                }
+                if (remoteLaunchStartFrame_ != 0u) {
+                    const uint8_t abortFree = 4u;
+                    WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, remoteBattleLaunchReq), &abortFree, 1);
+                    remoteLaunchStartFrame_ = 0u;
+                }
                 ResetTradeStateLocked();
                 partnerBattleRosterCount_ = 0;
                 partnerLiveParty_.clear();
                 partnerOverworld_ = OverworldStatePayload{};
+                partnerFollowerVisible_ = false;
             }
             break;
         }
@@ -2695,6 +2850,7 @@ void CoopMemoryBridge::AcceptPendingBattleInvite() {
             const uint8_t pmask = static_cast<uint8_t>(0x07u | (inv.partyCount[3] > 0u ? 0x08u : 0x00u));
             const uint8_t tmask = static_cast<uint8_t>((inv.competitor ? 0x07u : 0x05u) | (inv.partyCount[3] > 0u ? 0x08u : 0x00u));
             const uint8_t noExp = 0u; // Guest earns real EXP & Levels in Co-op Multi-Battles!
+            const uint8_t isPvp = 0u;
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchCompetitor), &inv.competitor, 1);
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchRule), &inv.rule, 1);
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchMultiMode), &inv.multiMode, 1);
@@ -2705,7 +2861,9 @@ void CoopMemoryBridge::AcceptPendingBattleInvite() {
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchWinBgmId), &inv.winBgmId, 2);
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchFieldSit), inv.fieldSit, 16);
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchNoExp), &noExp, 1);
+            WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, launchIsPvp), &isPvp, 1);
             WriteRamBytes(RomConstants::kCoopMailboxRamAddr + offsetof(CoopRamMailbox, remoteBattleLaunchReq), &req, 1);
+            remoteLaunchStartFrame_ = lastFrameCounter_;
             return;
         }
     }
@@ -2831,6 +2989,10 @@ CoopHudStatus CoopMemoryBridge::GetHudStatus() const {
     const bool sameSeamless = isSeamlessOverworldMat && (partnerOverworld_.matrixId == localOverworld_.matrixId);
     s.sameMapAsPartner = connected_ && localInOverworld_ && (sameZone || sameSeamless);
     s.partnerMmdlVisible = connected_ && localInOverworld_ && partnerMmdlVisible_;
+    s.partnerFollowerVisible = connected_ && localInOverworld_ && partnerFollowerVisible_;
+    s.localFollowerObjCode = localOverworld_.followerObjCode;
+    s.partnerFollowerObjCode = partnerOverworld_.followerObjCode;
+    s.autoInviteBattles = autoInviteBattles_;
     s.localMatrixId = localOverworld_.matrixId;
     s.partnerMatrixId = partnerOverworld_.matrixId;
     s.difficultyTier = difficultyTier_;

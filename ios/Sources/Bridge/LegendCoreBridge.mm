@@ -240,6 +240,10 @@ static LegendPartyMonObjC *PartyMonToObjC(const legend::CoopPartyMonSummary &m) 
     _bridge->Coop().ClearTradeCompletedNotice();
 }
 
+- (void)setAutoInviteBattles:(BOOL)enabled {
+    _bridge->Coop().SetAutoInviteBattles(enabled);
+}
+
 - (void)sendBattleInviteKind:(uint8_t)battleKind trainerOrSpeciesId:(uint16_t)targetId {
     _bridge->Coop().SendBattleInvite(battleKind, targetId);
 }
@@ -275,6 +279,8 @@ static LegendPartyMonObjC *PartyMonToObjC(const legend::CoopPartyMonSummary &m) 
     hud.localInOverworld = s.localInOverworld;
     hud.sameMapAsPartner = s.sameMapAsPartner;
     hud.partnerMmdlVisible = s.partnerMmdlVisible;
+    hud.partnerFollowerVisible = s.partnerFollowerVisible;
+    hud.autoInviteBattles = s.autoInviteBattles;
     hud.difficultyTier = static_cast<uint8_t>(s.difficultyTier);
     hud.maxPartyPerPlayer = s.maxPartyPerPlayer;
     hud.partnerPartyCount = s.partnerPartyCount;
